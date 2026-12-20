@@ -1,0 +1,13 @@
+# 隨包須知保留原始 UTF-8／CRLF 位元組，讓 Git 原檔與封裝資源 SHA-256 相同。
+photo-inbox/installer/使用前須知.txt -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+# 授權原文的換行符號須和上游一致，避免 Windows 自動轉成 CRLF。
+/LICENSE text eol=lf
+/LICENSE-SCOPE.md text eol=lf
+/third-party/*-LICENSE.txt text eol=lf
+# Node.js 上游原文第 362 行含空格與定位字元，保留原始位元組。
+/third-party/node-v24.21.0-LICENSE.txt whitespace=-space-before-tab
+# 教學原稿與隨包 PDF 都是二進位檔，不能把 PDF 的位移表當純文字處理。
+docs/photo-inbox/tutorial/*.pdf binary
+docs/photo-inbox/tutorial/*.pptx binary
+/NOTICE text eol=lf
+/LICENSE-MIT.txt text eol=lf

@@ -1,0 +1,11 @@
+import path from 'node:path';
+import {readFile,writeFile,mkdir,readdir,copyFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {generateEvidence} from '../generate-watermark-evidence.mjs';
+const oldFolder=path.resolve('docs/photo-inbox/evidence/watermark'),folder=path.resolve('docs/photo-inbox/evidence/stage2/watermark');
+const old=JSON.parse(await readFile(path.join(oldFolder,'manifest.json'),'utf8'));
+const scratch=path.resolve('verification','stage2-comparison-'+randomUUID());
+const generated=await generateEvidence(scratch,{sourceFolder:oldFolder});
+const rows=generated.map(n=>{const o=old.find(o=>o.filename===n.filename);if(!o||o.originalSHA256!==n.originalSHA256||!n.originalUnchanged)throw Error('同輸入或原圖 SHA 不符');if(n.bounds.width>n.width*.5+.01||n.bounds.height>n.height*.5+.01)throw Error('尺寸超過 50%');return {filename:n.filename,originalSHA256:n.originalSHA256,originalUnchanged:n.originalUnchanged,oldBounds:o.bounds,newBounds:n.bounds,oldOutputSHA256:o.outputSHA256,newOutputSHA256:n.outputSHA256,reason:'新增最大寬度／高度預設 50%，換行與字級依相同原圖重新適配；表格未指定底色時保留白色，其餘依樣板指定色。'};});
+await mkdir(folder,{recursive:true});for(const file of await readdir(scratch))await copyFile(path.join(scratch,file),path.join(folder,file));
+await writeFile(path.join(folder,'comparison.json'),JSON.stringify(rows,null,2));console.log(JSON.stringify({sameInputs:rows.length,originalsUnchanged:true,allWithin50Percent:true}));

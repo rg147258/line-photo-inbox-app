@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "files": {
+    "core.mjs": {
+      "sha256": "8b0b814b5482f0d3d55638fed4ed595868858bb31d2e9f776b697129a1302920"
+    },
+    "private-chat.mjs": {
+      "sha256": "7c249c77f975f03f4a2aa5b207e4d98024fceef90ba97d1dab40254101d8f292"
+    },
+    "attachment-name.mjs": {
+      "sha256": "bb45ed88e7be5b1b760295e17f90b3d3fc7e3b2a545e7b165fbce455b7199c8c"
+    },
+    "line-replies.mjs": {
+      "sha256": "9032ff9e2e03b7b02cee3396ca624962fc16a534bdf6fb3c3a0c5793e3ef260b"
+    },
+    "tasks.mjs": {
+      "sha256": "3e5785f9063359a0ced1696febe0e24fe3bf06fdbc27e224d2fbffb945b6016f"
+    }
+  }
+}

@@ -1,0 +1,80 @@
+name: Manual Windows tests
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  node-tests:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - run: npm.cmd ci --ignore-scripts --no-audit --no-fund
+      - name: Run the full Node suite and reject skipped or pending cases
+        shell: pwsh
+        run: |
+          $tap = Join-Path $env:RUNNER_TEMP 'node-tests.tap'
+          npm.cmd test -- --test-reporter=tap > $tap
+          if ($LASTEXITCODE -ne 0) { throw 'Node tests failed' }
+          $summary = Get-Content -LiteralPath $tap -Raw
+          function Read-TestTotal([string]$field) {
+            $values = [regex]::Matches($summary, "(?m)^# $field ([0-9]+)\r?$")
+            if ($values.Count -ne 1) { throw "Missing or duplicate $field count" }
+            return [int]$values[0].Groups[1].Value
+          }
+          $total = Read-TestTotal 'tests'
+          if ($total -lt 398 -or (Read-TestTotal 'pass') -ne $total) { throw 'Incomplete test suite' }
+          foreach ($field in 'fail','cancelled','skipped','todo') {
+            if ((Read-TestTotal $field) -ne 0) { throw "Unexpected $field count" }
+          }
+          Write-Output "Node tests passed $total of $total"
+  issue20-current:
+    needs: node-tests
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - run: npm.cmd ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/electron/install.js
+      - name: Exercise current standard package on a disposable runner
+        env:
+          PHOTO_INBOX_CI: '1'
+          PHOTO_INBOX_DISABLE_TUNNEL: '1'
+        run: node photo-inbox/installer/ci-issue20-e2e.mjs
+  issue27-current:
+    needs: node-tests
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - run: npm.cmd ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/electron/install.js
+      - name: Exercise current standard package on a disposable runner
+        env:
+          PHOTO_INBOX_CI: '1'
+          PHOTO_INBOX_DISABLE_TUNNEL: '1'
+        run: node photo-inbox/installer/ci-issue27-e2e.mjs

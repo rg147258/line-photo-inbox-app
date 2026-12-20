@@ -1,0 +1,70 @@
+name: 問題回報／建議
+description: 安裝、使用時遇到問題，或有想改進的地方
+title: "回饋：<一句話重點>"
+labels: ["回饋"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        回報內容可能公開。請先用合成資料重現，送出前逐欄檢查。
+        **請不要貼 LINE 金鑰（Channel secret／access token）、密碼、姓名、群組、電話、路徑或未遮住的截圖。**
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 類型
+      multiple: true
+      options:
+        - 問題（卡住、錯誤、跟說明不一樣）
+        - 建議（想改進的地方）
+        - 看不懂（說明哪裡不清楚）
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 小幫手版本
+      description: 後台「關於」顯示的版本
+  - type: dropdown
+    id: stage
+    attributes:
+      label: 發生在哪個階段
+      options:
+        - 申請 LINE 官方帳號
+        - 安裝
+        - 更新
+        - 日常收件／拍照模式
+        - 浮水印
+        - 後台設定
+        - 移除
+        - 只是看說明文件
+        - 其他
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生了什麼（或你的建議）
+      description: 做了哪些步驟、預期會怎樣、實際怎樣
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 截圖
+      description: 選填。只能使用合成畫面，請裁掉帳號、個資、群組、路徑、照片和憑證。
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本
+      description: 請填 Windows 版本，不要填裝置或使用者名稱。
+  - type: textarea
+    id: errors
+    attributes:
+      label: 最近錯誤
+      description: 只帶錯誤代碼及次數，最多 5 種；「無」表示沒有錯誤
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 送出前確認
+      options:
+        - label: 我已檢查文字和圖片，沒有金鑰、密碼、姓名、電話、帳號、群組、路徑或現場照片
+          required: true
+        - label: 這份回饋有用 AI 協助整理（有的話請勾，並確認內容是你看過、同意的）

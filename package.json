@@ -1,0 +1,25 @@
+{
+  "name": "line-photo-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LINE 拍照收件小幫手：Windows 收件、浮水印與桌面管理",
+  "type": "module",
+  "scripts": {
+    "desktop": "node photo-inbox/desktop/launch.mjs",
+    "test:desktop": "node photo-inbox/desktop/verify.mjs",
+    "test": "node --test",
+    "build:installer": "node photo-inbox/installer/build.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "fontkit": "3.0.0"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "playwright-core": "1.65.1"
+  }
+}
