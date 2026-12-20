@@ -2,7 +2,7 @@
 
 **Windows 原始碼測試版**　目前提供開發者檢查程式及重現測試。尚未提供正式安裝檔，請勿用於正式收件。
 
-**可免費商用**　公司可以拿來整理工地照片，開發者也可以修改、接案或整合進付費產品。使用小幫手無須贊助。[查看程式與圖像的授權](LICENSE-SCOPE.md)
+**可免費商用**　公司可以拿來整理工地照片，開發者也可以修改、接案或整合進付費產品。使用小幫手無須購買，可贊助支持。[查看程式與圖像的授權](LICENSE-SCOPE.md)
 
 由琉璃開發，使用小琉璃的水彩插畫。[小琉璃的網站](https://muse.ai/s/xiao-liu-li-de-ge-ren-wang-zhan-pxj6xk0hxhxjxyxfxb/vaA5AZurYFbhxED0RQw91L03SUVuVtfb0hT3jhsptH4) · [Instagram @liuli6060](https://www.instagram.com/liuli6060/)
 
