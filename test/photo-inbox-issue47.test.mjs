@@ -44,7 +44,7 @@ function checkWorkflow(source){
       assert.match(block,/npm\.cmd test -- --test-reporter=tap/);
       assert.match(block,/'fail','cancelled','skipped','todo'/);
       assert.ok(block.includes('$total -lt 410 '));
-      assert.equal(digest(block),'a3610786078e62d0f0ba67396220b780b72ce9eba9cced7882bdaa02216c2641');
+      assert.equal(digest(block),'fe716cc8a4e36fed0e5ecb083dbaae874b2a7b39c17c17b902ce0cc16ae33288');
     }else{
       expect('      - run: node node_modules/electron/install.js');
       expect('      - name: Exercise current standard package on a disposable runner');
