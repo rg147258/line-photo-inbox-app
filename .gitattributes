@@ -2,7 +2,7 @@
 photo-inbox/installer/使用前須知.txt -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # 授權原文的換行符號須和上游一致，避免 Windows 自動轉成 CRLF。
 /LICENSE text eol=lf
-/LICENSE-SCOPE.md text eol=lf
+/LICENSE-SCOPE.md -text
 /third-party/*-LICENSE.txt text eol=lf
 # Node.js 上游原文第 362 行含空格與定位字元，保留原始位元組。
 /third-party/node-v24.21.0-LICENSE.txt whitespace=-space-before-tab
