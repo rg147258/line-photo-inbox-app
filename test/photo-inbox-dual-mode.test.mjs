@@ -14,8 +14,10 @@ import {createController} from '../photo-inbox/desktop/controller.mjs';
 const userId='U'+'a'.repeat(32);
 const old='https://old.invalid/hook',url='https://alpha.trycloudflare.com/webhook';
 const fake={secret:'unit-only',token:'synthetic'};
+// Test only: create fixtures beneath the physical temp directory. Windows may supply an 8.3 name.
+const scratch=fs.realpathSync.native(os.tmpdir());
 function fixture(t){
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'dual-'));
+ const root=fs.mkdtempSync(path.join(scratch,'dual-'));
  const folder=path.join(root,'Data','inbox'),destination=path.join(root,'Photos');
  for(const name of [folder,destination])fs.mkdirSync(name,{recursive:true});
  const api={endpoint:old,account:userId,consent:false,writes:0};
@@ -45,6 +47,10 @@ test('#49 隔開設定、安裝路徑與相片',t=>{
  const {opts:{root,destination}}=fixture(t),guard=receiptGuard(root);
  for(const target of [root,path.dirname(root),path.join(root,'Data'),path.join(root,'Runtime','a'),path.join(root,'Photos','..','Profile'),'relative'])assert.throws(()=>guard(target));
  guard(destination);guard(path.join(destination,'group','p.png'));
+ if(path.resolve(os.tmpdir()).toLowerCase()!==scratch.toLowerCase()){
+  const alias=path.join(os.tmpdir(),path.basename(root));
+  assert.throws(()=>receiptGuard(alias)(path.join(alias,'Photos')),/LINK/);
+ }
 });
 test('#49 取消、備份、再次啟動及還原',async t=>{
  const {session,api,opts}=fixture(t);
@@ -99,7 +105,8 @@ for(const login of [true,false])test('#49 '+(login?'登入':'開機')+' 共用�
 
 test('#49 登入版預設照片資料夾可匯入，程式與設定仍不可當作來源',async t=>{
  const {opts}=fixture(t);
- const source=fs.mkdtempSync(path.join(os.tmpdir(),'dual-src-'));
+ // Imports must not come from AppData, including the user's default TEMP folder.
+ const source=fs.mkdtempSync(path.join(fs.realpathSync.native(process.cwd()),'dual-src-'));
  const session=createLoginSession({...opts,makeService:createPhotoService});
  const ui=createController({service:session.service,folder:opts.folder,assertReceipt:session.assertReceipt,protectedRoots:session.protectedRoots});
  opts.cleanup=async()=>{await ui.shutdown();await session.service.close();fs.rmSync(source,{recursive:true,force:true});};
