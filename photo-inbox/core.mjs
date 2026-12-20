@@ -81,6 +81,7 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
  mkdirSync(appData,{recursive:true});const staging=path.join(appData,'staging');mkdirSync(staging,{recursive:true});
  const dbFile=path.join(appData,'photo-inbox.sqlite'),db=new DatabaseSync(dbFile);
  db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+
  CREATE TABLE IF NOT EXISTS inbox_people(account TEXT, id TEXT, name TEXT, state TEXT, PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS inbox_groups(account TEXT,id TEXT,name TEXT,enabled INTEGER,joined INTEGER,notice TEXT,PRIMARY KEY(account,id));
  CREATE TABLE IF NOT EXISTS inbox_events(account TEXT,id TEXT,received INTEGER,event_time INTEGER,kind TEXT,source TEXT,sender TEXT,message_id TEXT,body TEXT,snapshot TEXT,mode INTEGER,status TEXT,error TEXT,original_path TEXT,watermark_path TEXT,reply_status TEXT,reason TEXT,PRIMARY KEY(account,id));
@@ -154,9 +155,35 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
    db.prepare('UPDATE inbox_mode_assignments SET state=? WHERE account=? AND event_id=?').run(success?'consumed':'returned',accountId,eventId);db.exec('COMMIT');syncDatabaseUsage();
   }catch(error){db.exec('ROLLBACK');throw error;}
  }
- function setUser(id,{name,state='approved'}){
+ const refreshing=new Map();
+ function rememberMode(id,mode){
+  db.exec('CREATE TABLE IF NOT EXISTS inbox_name_modes(account TEXT,id TEXT,mode TEXT,PRIMARY KEY(account,id)) WITHOUT ROWID');
+  db.prepare('INSERT OR REPLACE INTO inbox_name_modes VALUES(?,?,?)').run(accountId,id,mode);
+ }
+ let closed=false;
+ function nameMode(id){
+  const stored=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_name_modes'").get()&&db.prepare('SELECT mode FROM inbox_name_modes WHERE account=? AND id=?').get(accountId,id);
+  return stored?.mode??(getUser(id)?.name&&getUser(id).name!==anonymous(id)?'custom':'line');
+ }
+ function refreshName(id){
+  if(closed||!line?.profile||!getUser(id)||getUser(id).state==='disabled'||nameMode(id)!=='line')return;
+  if(refreshing.has(id))return refreshing.get(id);
+  const task=Promise.resolve().then(()=>line.profile(id)).then(profile=>{
+   if(closed||typeof profile?.displayName!=='string'||getUser(id)?.state==='disabled'||nameMode(id)!=='line')return;
+   const value=Array.from(profile.displayName.trim()).slice(0,80).join('');
+   if(value)rememberMode(id,'line');
+   if(value)db.prepare('UPDATE inbox_people SET name=? WHERE account=? AND id=?').run(value,accountId,id);
+  }).catch(()=>{}).finally(()=>refreshing.delete(id));
+  refreshing.set(id,task);return task;
+ }
+ function setUser(id,{name,state='approved',nameMode:choice}){
+  const mode=choice??(name?'custom':nameMode(id));
+  if(!['line','custom'].includes(mode))throw Error('使用者名稱模式不正確');
+  if(choice==='custom'&&!name?.trim())throw Error('請填入自訂名稱');
+  if(choice==='line')name=undefined;
   if(!['pending','approved','disabled'].includes(state)||typeof id!=='string'||!id)throw Error('使用者設定錯誤');
   db.prepare('INSERT INTO inbox_people VALUES(?,?,?,?) ON CONFLICT(account,id) DO UPDATE SET name=excluded.name,state=excluded.state').run(accountId,id,name||getUser(id)?.name||anonymous(id),state);
+  if(choice||name)rememberMode(id,mode);
   if(state!=='approved')db.prepare('DELETE FROM inbox_modes WHERE account=? AND user_id=?').run(accountId,id);syncDatabaseUsage();return getUser(id);
  }
  function setGroup(id,{name,enabled=false}){
@@ -167,7 +194,7 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
   if(quotaBlockedAt!==null&&correctUsage()<quotaBlockedAt)quotaBlockedAt=null;
   if(destinationAccount&&destinationAccount!==accountId)throw Error('官方帳號不符');
   if(!Array.isArray(events))throw Error('events 必須是陣列');
-  const newTokens=[];let accepted=0;
+  const newTokens=[],names=new Set();let accepted=0;
   db.exec('BEGIN IMMEDIATE');
   try{
    for(const event of events){
@@ -180,6 +207,7 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
     if(typeof source!=='string'||!source||source.length>200||typeof sender!=='string')throw Error('來源識別錯誤');
     let kind=event.type,body=null,snapshot=null,inMode=false,status='pending',error=null,reason='';
     if(isUser&&!getUser(source))setUser(source,{state:'pending'});
+    if(isUser&&['message','postback','follow'].includes(event.type))names.add(source);
     if(isGroup&&!getGroup(source))setGroup(source,{});
     if(isGroup&&kind==='join'){
      db.prepare("UPDATE inbox_groups SET joined=1,enabled=0,notice='pending' WHERE account=? AND id=?").run(accountId,source);
@@ -224,14 +252,14 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
       }else reason=uncertain?'LATE_OR_REDELIVERED_WITHOUT_KNOWN_RECEIPT':mode&&received>=mode.expires?'MODE_EXPIRED':'OUTSIDE_MODE';
      }
     }else{status='ignored';}
-    if(snapshot)snapshot={...snapshot,senderName:getUser(sender)?.name||anonymous(sender),groupName:isGroup?getGroup(source)?.name:null};
+    if(snapshot)snapshot={...snapshot,followLineName:isUser&&nameMode(sender)==='line',senderName:getUser(sender)?.name||anonymous(sender),groupName:isGroup?getGroup(source)?.name:null};
     if(correctUsage()+Buffer.byteLength(JSON.stringify({body,snapshot}))*3>=quotaBytes-65536)throw stagingLimit();
     // Rejected events retain only identity/dedup metadata, never message content or reply tokens.
     db.prepare('INSERT INTO inbox_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)').run(accountId,id,received,Number(event.timestamp)||null,kind,source,sender,status==='rejected'?null:event.message?.id||null,body?JSON.stringify(body):null,snapshot?JSON.stringify(snapshot):null,inMode?1:0,status,error,'not_attempted',reason);
     if(body&&event.replyToken&&status==='pending'){newTokens.push([id,event.replyToken]);}
     accepted++;
    }
-   db.exec('COMMIT');syncDatabaseUsage();for(const [id,token] of newTokens)tokens.set(id,token);return {accepted};
+   db.exec('COMMIT');syncDatabaseUsage();for(const [id,token] of newTokens)tokens.set(id,token);for(const id of names)void refreshName(id);return {accepted};
   }catch(error){db.exec('ROLLBACK');throw error;}
  }
  async function reply(row,messages){
@@ -288,8 +316,14 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
    else await reply(row,[{type:'text',text:body.result||'設定失敗：不支援的選項。'}]);
    db.prepare("UPDATE inbox_events SET status='done' WHERE account=? AND id=?").run(accountId,row.id);return;
   }
-  const snapshot=JSON.parse(row.snapshot);const sourceGroup=getGroup(row.source);const senderName=snapshot.senderName||anonymous(row.sender);let photographerName=anonymous(row.sender);
-  try{const profile=await line.profile?.(row.sender);if(profile?.displayName)photographerName=profile.displayName;}catch{/* stable anonymous fallback */}
+  const snapshot=JSON.parse(row.snapshot);const sourceGroup=getGroup(row.source);let senderName=snapshot.senderName||anonymous(row.sender),photographerName=anonymous(row.sender);
+  if(snapshot.followLineName){
+   await refreshing.get(row.sender);
+   if(nameMode(row.sender)==='line')senderName=getUser(row.sender)?.name||senderName;
+   photographerName=senderName;
+  }else{
+   try{const profile=await line.profile?.(row.sender);if(profile?.displayName)photographerName=profile.displayName;}catch{/* stable anonymous fallback */}
+  }
   // Validate the configured root without recreating an unplugged destination.
   const actualRoot=receiptDestination(snapshot,row.id);
   assertReceipt?.(actualRoot);
@@ -493,6 +527,6 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
  return {rows,page,pages,total,pageSize};
  }
  function metrics(){const latest=db.prepare('SELECT received FROM inbox_events WHERE account=? ORDER BY rowid DESC LIMIT 1').get(accountId);const saved=db.prepare('SELECT MAX(saved) AS value FROM inbox_saved_times WHERE account=?').get(accountId);return {lastReceived:latest?.received??null,lastSaved:saved?.value??null};}
- function close(){tokens.clear();db.close();}
- return {db,settings,checkDestination,receiving,ingest,drain,waitForIdle:()=>working??Promise.resolve(),retry,records,record,receiptPage,setUser,setGroup,getUser,getGroup,metrics,close,staged:()=>db.prepare("SELECT COUNT(*) AS n FROM inbox_events WHERE account=? AND status='pending' AND snapshot IS NOT NULL").get(accountId).n,quota:()=>{const used=correctUsage();if(quotaBlockedAt!==null&&used<quotaBlockedAt)quotaBlockedAt=null;return {used,limit:quotaBytes,blocked:used>=quotaBytes-65536||quotaBlockedAt!==null};},mode:id=>{const mode=currentMode(id);return mode?clone({start:mode.start,expires:mode.expires,remaining:mode.remaining,snapshot:mode.snapshot}):null;}};
+ function close(){closed=true;tokens.clear();db.close();}
+ return {db,settings,checkDestination,receiving,ingest,drain,waitForIdle:()=>working??Promise.resolve(),retry,records,record,receiptPage,nameMode,refreshName,setUser,setGroup,getUser,getGroup,metrics,close,staged:()=>db.prepare("SELECT COUNT(*) AS n FROM inbox_events WHERE account=? AND status='pending' AND snapshot IS NOT NULL").get(accountId).n,quota:()=>{const used=correctUsage();if(quotaBlockedAt!==null&&used<quotaBlockedAt)quotaBlockedAt=null;return {used,limit:quotaBytes,blocked:used>=quotaBytes-65536||quotaBlockedAt!==null};},mode:id=>{const mode=currentMode(id);return mode?clone({start:mode.start,expires:mode.expires,remaining:mode.remaining,snapshot:mode.snapshot}):null;}};
 }

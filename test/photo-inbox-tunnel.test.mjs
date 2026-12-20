@@ -60,7 +60,7 @@ test('Bug B cloudflared 只在本機 quicktunnel 端點提供網址時，仍依 
   return new Response(JSON.stringify({endpoint,active:true}),{status:200,headers:{'content-type':'application/json'}});
  }});
  const metricsFetcher=async url=>{assert.equal(url,'http://127.0.0.1:20241/quicktunnel');return new Response(JSON.stringify({hostname:'https://metrics-only.trycloudflare.com'}),{headers:{'content-type':'application/json'}});};
- const controller=createTunnelController({spawn:mock.spawn,line,metricsFetcher});controller.start({enabled:true,localUrl:'http://127.0.0.1:8000'});
+ const controller=createTunnelController({spawn:mock.spawn,line,metricsFetcher,resolvePort:async child=>child===mock.child?20241:null});controller.start({enabled:true,localUrl:'http://127.0.0.1:8000'});
  mock.child.stderr.emit('data',Buffer.from('cloudflared started; URL is available from the metrics endpoint\n'));
  await controller.settled();assert.equal(controller.status().webhook,'configured');assert.equal(controller.status().error,null);
  assert.deepEqual(calls.map(call=>[call.method,new URL(call.url).pathname]),[['PUT','/v2/bot/channel/webhook/endpoint'],['GET','/v2/bot/channel/webhook/endpoint']]);

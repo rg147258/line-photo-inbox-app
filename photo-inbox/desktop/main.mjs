@@ -2,6 +2,9 @@ import {app,BrowserWindow,ipcMain,dialog,shell,Menu,Tray,nativeImage,safeStorage
 import {createAppearanceStore} from './appearance-store.mjs';
 import {allowsDesktopRequest} from './desktop-request.mjs';
 import path from 'node:path';
+import {readFileSync,existsSync,renameSync} from 'node:fs';
+import {createLoginSession,loginStartup} from './login-host.mjs';
+import {safeChild} from './channel-guard.mjs';
 import os from 'node:os';
 import {PRODUCT_VERSION} from '../version.mjs';
 import {execFileSync} from 'node:child_process';
@@ -26,8 +29,9 @@ const here=path.dirname(fileURLToPath(import.meta.url)),page=new URL('./index.ht
 const iconPath=path.resolve(here,'../assets/app.ico');
 const brandImagePath=path.resolve(here,'../assets/app.png');
 protocol.registerSchemesAsPrivileged([{scheme:'photo-inbox-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
-app.setName('LINEPhotoInbox');
-if(process.platform==='win32')app.setAppUserModelId('LINEPhotoInbox');
+const loginRoot=JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8')).photoInboxLogin===true?path.resolve(process.execPath,'../..'):null;
+app.setName(loginRoot?'LINEPhotoInbox-Login':'LINEPhotoInbox');
+if(process.platform==='win32')app.setAppUserModelId(loginRoot?'LINEPhotoInbox.Login':'LINEPhotoInbox');
 const testMode=process.argv.includes('--synthetic-verification');
 const buttonsMode=testMode&&process.argv.includes('--verification-buttons');
 const pagingMode=testMode&&process.argv.includes('--verification-paging');
@@ -38,7 +42,11 @@ const autoStartLaunch=!shouldShowForLaunch(process.argv);
 if(installedRoot&&(!path.isAbsolute(installedRoot)||testMode))throw Error('安裝管理環境不正確');
 if(testMode&&!testRoot)throw Error('合成驗證需隔離目錄');
 const independent=activeContext({root:installedRoot,version:PRODUCT_VERSION,desktop:true});
-if(independent){
+if(loginRoot){
+ if(process.platform!=='win32'||installedRoot||testMode||independent||backendEvidence||!app.isPackaged)throw Error('LOGIN_INVALID');
+ for(const dir of ['Profile','Photos','Data','Runtime'])safeChild(loginRoot,path.join(loginRoot,dir));
+ bindProfile(app,path.join(loginRoot,'Profile'));
+}else if(independent){
  // These locations have to be set synchronously before 'ready' and before
  // taking the per-profile single-instance lock, even on a cold boot.
  const profile=profilePath(execFileSync(independent.host,['--independent-profile'],{
@@ -56,21 +64,23 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.PHOTO_INBOX_CI!=='1'||!installedRoot||!path.isAbsolute(backendEvidence))throw Error('CI 後台截圖環境不正確');
   const ciConfig=JSON.parse(await readFile(path.join(installedRoot,'config.json'),'utf8'));if(ciConfig.synthetic!==true)throw Error('CI 後台截圖只允許合成安裝');
  }
- const folder=testMode?path.resolve(testRoot,'app'):path.join(app.getPath('userData'),'photo-inbox');
- const destination=testMode?(process.argv.find(a=>a.startsWith('--verification-destination='))?.slice('--verification-destination='.length)??path.resolve(testRoot,'receipts')):path.join(app.getPath('documents'),'LINE收件');
+ const folder=loginRoot?path.join(loginRoot,'Data','inbox'):testMode?path.resolve(testRoot,'app'):path.join(app.getPath('userData'),'photo-inbox');
+ const destination=loginRoot?path.join(loginRoot,'Photos'):testMode?(process.argv.find(a=>a.startsWith('--verification-destination='))?.slice('--verification-destination='.length)??path.resolve(testRoot,'receipts')):path.join(app.getPath('documents'),'LINE收件');
  await mkdir(folder,{recursive:true});
  const verification=(buttonsMode||pagingMode)?await import('./verify-fixture.mjs'):null;
  const mockLine=verification?await verification.verificationLine(folder):null;
- const autoStart=createAutoStart({serviceHostPath:installedRoot?independent?.host??path.resolve(process.execPath,'..','..','..','..','ServiceHost.exe'):null});
+ const autoStart=loginRoot?loginStartup(app,process.execPath):createAutoStart({serviceHostPath:installedRoot?independent?.host??path.resolve(process.execPath,'..','..','..','..','ServiceHost.exe'):null});
  let pagingClock=Date.parse('2026-11-29T00:00:00Z');
- const service=installedRoot?null:createPhotoService({appData:folder,destination,allowInvalidDestination:true,allowNetwork:false,...(pagingMode?{now:()=>pagingClock+=1000}:{}),...(mockLine?{accessToken:'synthetic-buttons-token',fetcher:mockLine.fetcher,publicBaseUrl:'https://synthetic.invalid'}:{})});
- const recoveryTimer=service?setInterval(()=>{void service.core.drain().catch(()=>{/* Durable queue retries on next check. */});},DESTINATION_RECHECK_MS):null;recoveryTimer?.unref();
+ const session=loginRoot?createLoginSession({root:loginRoot,folder,destination,storage:safeStorage,
+  confirm:async message=>(await dialog.showMessageBox(win,{type:'warning',message,buttons:['取消','確認繼續'],defaultId:0,cancelId:0})).response===1}):null;
+ const service=installedRoot?null:session?.service??createPhotoService({appData:folder,destination,allowInvalidDestination:true,allowNetwork:false,...(pagingMode?{now:()=>pagingClock+=1000}:{}),...(mockLine?{accessToken:'synthetic-buttons-token',fetcher:mockLine.fetcher,publicBaseUrl:'https://synthetic.invalid'}:{})});
+ const recoveryTimer=service&&!session?setInterval(()=>{void service.core.drain().catch(()=>{/* Durable queue retries on next check. */});},DESTINATION_RECHECK_MS):null;recoveryTimer?.unref();
  const desktopStopChannel=installedRoot?createDesktopStopChannel(()=>app.quit()):null;
- // No public listener, tunnel or LINE adapter is started by the desktop shell.
+ // Only an explicitly configured login installation starts a local receiver.
  if(testMode&&!service.status().receiving.paused){if(pagingMode)await verification.seedPaging(service);else{const {seed}=await import('./seed.mjs');await seed(service);if(verification){await verification.seedButtonImage(service);await verification.seedLargePreviewFiles(service);}}}
  const pick=async(options)=>{const r=await dialog.showOpenDialog(win,options);return r.canceled?null:r.filePaths[0];};
  const credentialFile=path.join(folder,'credentials.bin');
- const credentials={
+ const credentials=session?.credentials??{
   async status(){try{await readFile(credentialFile);return {stored:true,connected:false};}catch{return {stored:false,connected:false};}},
   async save(p){if(!safeStorage.isEncryptionAvailable()||safeStorage.getSelectedStorageBackend?.()==='basic_text')throw Error('Windows 安全儲存不可用');if(typeof p.secret!=='string'||!p.secret||p.secret.length>4096||typeof p.token!=='string'||!p.token||p.token.length>8192)throw Error('請填入兩組憑證');await writeFile(credentialFile,safeStorage.encryptString(JSON.stringify({secret:p.secret,token:p.token})));return {stored:true,connected:false};}
  };
@@ -78,7 +88,7 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
  const dialogs={folder:()=>pick({title:'選擇收件資料夾',properties:['openDirectory']}),json:()=>pick({title:'選擇樣板 JSON',filters:[{name:'樣板',extensions:['json']}],properties:['openFile']}),png:()=>pick({title:'選擇 PNG LOGO',filters:[{name:'PNG',extensions:['png']}],properties:['openFile']}),save:async name=>{const r=await dialog.showSaveDialog(win,{title:'另存 '+name,defaultPath:name});return r.canceled?null:r.filePath;}};
  const revealFile=async file=>{let info;try{info=await stat(file);}catch{throw Error('找不到要開啟的檔案，檔案可能已移除或收件磁碟未接上');}if(!info.isFile())throw Error('找不到要開啟的檔案，檔案可能已移除或收件磁碟未接上');shell.showItemInFolder(file);return true;};
  let importSource=null;
- const controller=service?createController({service,folder,credentials,openFile,revealFile,dialogs,version:PRODUCT_VERSION}):{invoke:async(op,p={})=>{
+ const controller=service?createController({service,folder,credentials,...(session?{assertReceipt:session.assertReceipt,protectedRoots:session.protectedRoots}:{}),openFile,revealFile,dialogs,version:PRODUCT_VERSION}):{invoke:async(op,p={})=>{
   if(op.startsWith('transfer.'))throw Error('不允許的管理操作');
   if(op==='folder.choose')return dialogs.folder();
   if(op==='logo.choose'){const file=await dialogs.png();if(!file)return null;if((await stat(file)).size>8000000)throw Error('LOGO 不得超過 8 MB');const bytes=await readFile(file);if(!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('LOGO 必須是 PNG');return bytes.toString('base64');}
@@ -206,6 +216,7 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    }
    if(op==='state'){
     const state=await controller.invoke(op,p);
+    if(session)return {...state,loginMode:true,status:{...state.status,running:session.running()},autoStart:autoStart.status(),reportIssueEnabled:false};
     releaseUpdates?.autoCheck(state.global.autoCheckUpdates!==false);
     return {...state,reportIssueEnabled:reporter.enabled,...(releaseEnabled?{release:releaseUpdates.view()}:{})};
    }
@@ -213,6 +224,12 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    if(op==='destination.open'){
     const destination=await controller.invoke(op,p);let info;try{info=await stat(destination);}catch{throw Error('找不到收件資料夾，請確認隨身碟或網路磁碟有接上');}
     if(!info.isDirectory())throw Error('找不到收件資料夾，請確認隨身碟或網路磁碟有接上');const error=await shell.openPath(destination);if(error)throw Error('無法開啟收件資料夾：'+error);return true;
+   }
+   if(session&&op==='autoStart.set')return autoStart.set(p.enabled);
+   if(session&&op==='login.restore')return session.restore();
+   if(session&&op==='login.apply'){
+    if(!session.credentials.status().restartRequired)throw Error('請先儲存憑證');
+    app.relaunch({args:[]});setImmediate(()=>app.quit());return true;
    }
    if(op==='service.restart'){
     if(!installedRoot)throw Error('必須使用安裝版才能套用新憑證並重啟背景服務');
@@ -265,6 +282,18 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    throw Error(error instanceof UpdateVerificationError||known.test(error.message)?error.message:'管理操作失敗，請檢查輸入與本機資料夾權限');
   }
  });
+ if(session){
+  const marker=path.join(loginRoot,'Data','startup-request');
+  if(existsSync(marker)){
+   try{
+    safeChild(loginRoot,marker);
+    if(readFileSync(marker,'utf8')!=='1')throw Error('INVALID_REQUEST');
+    renameSync(marker,marker+'.processed');
+    autoStart.set(true);
+   }catch{dialog.showErrorBox('登入後收件','無法確認登入自動啟動，請到「全體設定」核對。');}
+  }
+  void session.start();
+ }
  if(!autoStartLaunch)show();
  if(backendEvidence){
   void(async()=>{
@@ -285,14 +314,14 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    await appearance.invoke('official','light');
    show();win.webContents.send('appearance:reset');
   }catch{dialog.showErrorBox('恢復預設外觀','請確認本機儲存空間與寫入權限。');}
- }},{label:'結束本機後台',click:()=>app.quit()}]));tray.on('double-click',show);
+ }},{label:session?'結束收件與後台':'結束本機後台',click:()=>app.quit()}]));tray.on('double-click',show);
  app.on('second-instance',(_event,argv)=>{if(shouldShowForLaunch(argv))show();});app.on('activate',show);
  app.on('before-quit',event=>{
   if(quitting)return;
   event.preventDefault();quitting=true;clearInterval(recoveryTimer);desktopStopChannel?.close();
   const stopImport=service?controller.shutdown():Promise.resolve();
-  void Promise.allSettled([stopImport,download?.shutdown()]).then(()=>service?service.core.drain():undefined).catch(()=>{}).finally(()=>app.quit());
+  void Promise.allSettled([stopImport,download?.shutdown()]).then(()=>session?session.stop():service?service.core.drain():undefined).catch(()=>{}).finally(()=>app.quit());
  });
  app.on('will-quit',()=>{service?.core.close();tray?.destroy();});
- }).catch(()=>{dialog.showErrorBox('LINE 拍照收件小幫手','後台無法啟動。請確認背景服務正常，並以本機管理者權限開啟；依隨包說明檢查權限與版本。');app.exit(1);});
+ }).catch(()=>{dialog.showErrorBox('LINE 拍照收件小幫手',loginRoot?'登入版無法啟動。請使用原安裝帳號並核對資料位置，勿用管理員重試。':'後台無法啟動。請確認背景服務正常，並以本機管理者權限開啟；依隨包說明檢查權限與版本。');app.exit(1);});
 }

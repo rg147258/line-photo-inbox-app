@@ -271,10 +271,10 @@ static partial class Native {
     string system=Path.GetPathRoot(Environment.SystemDirectory);
     if(!Same(Path.GetPathRoot(Anchor),system)||!Same(new DriveInfo(system).DriveFormat,"NTFS"))throw Refuse("SYSTEM");
     DirectPath(Anchor);
-   }catch{throw Refuse("SYSTEM");}
+   }catch(Exception error){throw new Exception("INSTALL_D_SYSTEM",error);}
    string volume=Volume();
    if(initialVolume!=null&&!Same(initialVolume,volume))throw Refuse("VOLUME");
-   DirectPath(Home); // includes full #43 root ACL check, no DELETE exception
+   DirectPath(Home); // includes #43 owner, root identity and child-control checks
    if(initialVolume==null)initialVolume=volume;
   }
   static void Fresh(bool attended){

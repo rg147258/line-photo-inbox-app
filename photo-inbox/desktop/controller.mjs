@@ -35,7 +35,7 @@ export function createController({service,folder,dialogs={},openFile=async file=
   const errorWhere="e.account=? AND (e.error IS NOT NULL OR c.reason IS NOT NULL OR e.reply_status NOT IN ('sent','not_attempted'))",errorJoin=' FROM inbox_events e LEFT JOIN inbox_destination_changes c ON c.account=e.account AND c.id=e.id ';
   const errorCount=core.db.prepare('SELECT COUNT(*) AS total'+errorJoin+'WHERE '+errorWhere).get('local').total;
   const recentErrors=core.db.prepare('SELECT e.id,e.received,e.kind,e.source,e.status,e.error,e.reply_status,e.reason,c.actual_root AS destination_actual,c.reason AS destination_reason'+errorJoin+'WHERE '+errorWhere+' ORDER BY e.received DESC,e.rowid DESC LIMIT 5').all('local').map(r=>receipt({...r,scope:core.getGroup(r.source)?'group':'user'}));
-  return {version,status:{...service.status(),running:remote},errorCount,recentErrors,users:core.db.prepare('SELECT id,name,state FROM inbox_people WHERE account=?').all('local').map(u=>({...u,preferences:s.getPreferences('local',u.id),effective:s.resolveSnapshot('local',u.id)})),groups:core.db.prepare('SELECT id,name,enabled,joined,notice FROM inbox_groups WHERE account=?').all('local'),global:s.getGlobal(),templates:s.listTemplates(),fieldDefaults:defaultTemplate().fields,fonts,credentials:await credentials.status()};
+  return {version,status:{...service.status(),running:remote},errorCount,recentErrors,users:core.db.prepare('SELECT id,name,state FROM inbox_people WHERE account=?').all('local').map(u=>({...u,nameMode:core.nameMode(u.id),preferences:s.getPreferences('local',u.id),effective:s.resolveSnapshot('local',u.id)})),groups:core.db.prepare('SELECT id,name,enabled,joined,notice FROM inbox_groups WHERE account=?').all('local'),global:s.getGlobal(),templates:s.listTemplates(),fieldDefaults:defaultTemplate().fields,fonts,credentials:await credentials.status()};
  }
  function validate(t){
   if(!t||typeof t!=='object'||JSON.stringify(t).length>15000000||!Array.isArray(t.fields)||t.fields.length>40)throw Error('樣板過大或格式不正確');
@@ -54,7 +54,7 @@ export function createController({service,folder,dialogs={},openFile=async file=
  }
  const previewFiles=[];
  async function settingsPreview(g){
-  validateRoot(g.destination);const issue=inspectDestination(g.destination,{create:true});if(issue)throw Error(issue);
+  validateRoot(g.destination);assertReceipt?.(g.destination);const issue=inspectDestination(g.destination,{create:true});if(issue)throw Error(issue);
   const result=buildPaths({root:g.destination,event:{webhookEventId:'preview',source:{type:'user',userId:'synthetic'},message:{type:'image',id:'example'}},senderName:'示範使用者',receivedAt:Date.UTC(2026,10,28,1,2,3),sequence:1,config:g.naming});
   return result.originalPath;
  }
@@ -82,7 +82,11 @@ export function createController({service,folder,dialogs={},openFile=async file=
    case 'webhook.reconfigure':if((await credentials.status()).restartRequired)throw Error('Webhook 尚未重新設定：新憑證已儲存，請先重新啟動背景服務');await service.reconfigureWebhook();return state();
    case 'destination.recheck':core.checkDestination();await core.drain();return state();
    case 'destination.open':return s.getGlobal().destination;
-   case 'user.save':if(!core.getUser(bounded(p.id)))throw Error('使用者不存在');return core.setUser(p.id,{name:bounded(p.name),state:p.state});
+   case 'user.save':if(!core.getUser(bounded(p.id)))throw Error('使用者不存在');{
+    const result=core.setUser(p.id,{name:p.nameMode==='line'?undefined:bounded(p.name),state:p.state,nameMode:p.nameMode});
+    if(p.nameMode==='line')await core.refreshName(p.id);
+    return result;
+   }
    case 'group.save':return core.setGroup(bounded(p.id),{name:bounded(p.name),enabled:p.enabled===true});
    case 'folder.choose':return dialogs.folder();
    case 'settings.preview':return settingsPreview(p);

@@ -263,6 +263,10 @@ static partial class Native {
   return String.Join("；",reasons.Distinct().ToArray());
  }
  internal static string FriendlyLocationError(Exception e){
+  if((e.Message=="INSTALL_D_SYSTEM"||e.Message=="INSTALL_DATA_UNSAFE")&&e.InnerException!=null&&
+     e.InnerException.Message=="INSTALL_ANCESTOR_UNSAFE"&&Object.Equals(e.InnerException.Data["root"],true)&&
+     Object.Equals(e.InnerException.Data["childControl"],true))
+   return (e.Message=="INSTALL_D_SYSTEM"?"Windows 系統磁碟":"固定設定位置所在磁碟")+"的根目錄允許其他帳號刪除子項目或變更安全設定。以管理員執行或換程式磁碟仍無法保護安裝。已停止，請勿放寬權限。";
   if(e.Message=="INSTALL_D_OTHER_PACKAGE")return "本機已有 D 槽獨立模式登記。請使用相符的 D 槽專用安裝包。";
   if(e.Message=="INSTALL_D_MOUNT"||e.Message=="INSTALL_D_ENTRY"||e.Message=="INSTALL_D_DETACHED")return "無法確認原 D 槽的受保護入口，已停止。請保留現況，勿自行設定連結。";
   if(e.Message=="INSTALL_D_SYSTEM")return "無法確認 Windows 系統位置的安全性。請聯絡管理員或使用受管理的測試電腦，請勿放寬磁碟權限。";
@@ -288,7 +292,7 @@ static partial class Native {
  }
  internal static bool SystemSid(SecurityIdentifier sid){return sid.IsWellKnown(WellKnownSidType.LocalSystemSid)||sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)||sid.Value=="S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";}
  internal static void AssertInstallAncestors(string location){
-  CheckPhysicalParents(ResolvedLocation(location),Directory.Exists,path=>new DirectoryInfo(path).GetAccessControl());
+  CheckPhysicalParents(ResolvedLocation(location),Directory.Exists,path=>new DirectoryInfo(path).GetAccessControl(),VerifiedNtfsRoot);
  }
  internal static Exception UnsafeParent(string path){
   var error=new Exception("INSTALL_ANCESTOR_UNSAFE");
@@ -299,7 +303,52 @@ static partial class Native {
   if(new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(),0).DiscretionaryAcl==null)
    throw new Exception("INSTALL_PERMISSIONS_UNSAFE");
  }
- internal static void CheckPhysicalParents(string physical,Func<string,bool> exists,Func<string,DirectorySecurity> readAcl){
+ [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+ static extern bool GetVolumeNameForVolumeMountPointW(string path,StringBuilder volume,int length);
+ [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+ static extern bool GetVolumeInformationByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle,IntPtr label,uint size,out uint serial,out uint maxName,out uint flags,StringBuilder fs,uint capacity);
+ [System.Runtime.InteropServices.DllImport("advapi32.dll",SetLastError=true)]
+ static extern bool GetKernelObjectSecurity(Microsoft.Win32.SafeHandles.SafeFileHandle handle,uint sections,byte[] descriptor,uint length,out uint needed);
+ // DELETE on a volume root is not FILE_DELETE_CHILD. Prove the root and bind
+ // its owner and DACL to that same open directory before making this distinction.
+ internal static bool VerifiedNtfsRoot(string path,DirectorySecurity expected){
+  if(path==null||!System.Text.RegularExpressions.Regex.IsMatch(path,@"\A[A-Za-z]:\\\z"))return false;
+  try{
+   var disk=new DriveInfo(path);
+   if(!disk.IsReady||disk.DriveType!=DriveType.Fixed||!String.Equals(disk.DriveFormat,"NTFS",StringComparison.OrdinalIgnoreCase))return false;
+   using(var handle=CreateFile(path,0x20080,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero)){
+    FileIdentityInfo info;
+    if(handle.IsInvalid||!GetFileInformationByHandle(handle,out info)||(info.attributes&0x410)!=0x10||
+       (info.indexHigh==0&&info.indexLow==0))return false;
+    var fs=new StringBuilder(32);
+    uint serial,maxName,flags;
+    if(!GetVolumeInformationByHandleW(handle,IntPtr.Zero,0,out serial,out maxName,out flags,fs,(uint)fs.Capacity)||
+       serial!=info.volume||!String.Equals(fs.ToString(),"NTFS",StringComparison.OrdinalIgnoreCase))return false;
+    var volume=new StringBuilder(128);
+    var actual=new StringBuilder(128);
+    uint length=GetFinalPathNameByHandle(handle,actual,(uint)actual.Capacity,1);
+    if(length==0||length>=actual.Capacity||!GetVolumeNameForVolumeMountPointW(path,volume,volume.Capacity)||
+       !String.Equals(volume.ToString(),actual.ToString(),StringComparison.OrdinalIgnoreCase)||
+       !System.Text.RegularExpressions.Regex.IsMatch(actual.ToString(),@"\A\\\\\?\\Volume\{[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}\\\z"))return false;
+    uint needed;
+    const uint ownerAndDacl=5;
+    GetKernelObjectSecurity(handle,ownerAndDacl,null,0,out needed);
+    if(needed==0||needed>131072)return false;
+    var buffer=new byte[needed];
+    if(!GetKernelObjectSecurity(handle,ownerAndDacl,buffer,(uint)buffer.Length,out needed))return false;
+    var raw=new RawSecurityDescriptor(buffer,0);
+    if(raw.DiscretionaryAcl==null)return false;
+    foreach(GenericAce ace in raw.DiscretionaryAcl)
+     if(ace.AceType!=AceType.AccessAllowed&&ace.AceType!=AceType.AccessDenied)return false;
+    // DirectoryInfo normalizes ACE ordering. Use the same representation on both sides.
+    var live=new DirectorySecurity();
+    const AccessControlSections parts=AccessControlSections.Owner|AccessControlSections.Access;
+    live.SetSecurityDescriptorBinaryForm(buffer,parts);
+    return live.GetSecurityDescriptorSddlForm(parts)==expected.GetSecurityDescriptorSddlForm(parts);
+   }
+  }catch{return false;}
+ }
+ internal static void CheckPhysicalParents(string physical,Func<string,bool> exists,Func<string,DirectorySecurity> readAcl,Func<string,DirectorySecurity,bool> proveRoot=null){
   string current=Path.GetDirectoryName(physical);
   // A user may choose several not-yet-created directory components. Inspect the
   // nearest existing ancestor first; inspect the newly created chain again once
@@ -307,7 +356,16 @@ static partial class Native {
   while(!String.IsNullOrEmpty(current)&&!exists(current)){if(File.Exists(current))throw new Exception("INSTALL_LOCATION_INVALID");string parent=Path.GetDirectoryName(current.TrimEnd(Path.DirectorySeparatorChar));if(parent==current)throw new Exception("DESTINATION_RESOLUTION_FAILED");current=parent;}
   while(!String.IsNullOrEmpty(current)){
    var acl=readAcl(current);RequireDacl(acl);if(!SystemSid((SecurityIdentifier)acl.GetOwner(typeof(SecurityIdentifier))))throw UnsafeParent(current);
-   foreach(FileSystemAccessRule rule in acl.GetAccessRules(true,true,typeof(SecurityIdentifier))){if(rule.AccessControlType!=AccessControlType.Allow||(rule.PropagationFlags&PropagationFlags.InheritOnly)!=0||SystemSid((SecurityIdentifier)rule.IdentityReference))continue;var unsafeRights=FileSystemRights.Delete|FileSystemRights.DeleteSubdirectoriesAndFiles|FileSystemRights.ChangePermissions|FileSystemRights.TakeOwnership;if((rule.FileSystemRights&unsafeRights)!=0)throw UnsafeParent(current);}
+   bool deleteSelf=false;
+   foreach(FileSystemAccessRule rule in acl.GetAccessRules(true,true,typeof(SecurityIdentifier))){
+    if(rule.AccessControlType!=AccessControlType.Allow||(rule.PropagationFlags&PropagationFlags.InheritOnly)!=0||SystemSid((SecurityIdentifier)rule.IdentityReference))continue;
+    const FileSystemRights control=FileSystemRights.DeleteSubdirectoriesAndFiles|FileSystemRights.ChangePermissions|FileSystemRights.TakeOwnership;
+    if((rule.FileSystemRights&control)!=0||((int)rule.FileSystemRights&0x10000000)!=0){
+     var error=UnsafeParent(current);error.Data["childControl"]=true;throw error;
+    }
+    if((rule.FileSystemRights&FileSystemRights.Delete)!=0)deleteSelf=true;
+   }
+   if(deleteSelf&&(current!=Path.GetPathRoot(current)||proveRoot==null||!proveRoot(current,acl)))throw UnsafeParent(current);
    string parent=Path.GetDirectoryName(current.TrimEnd(Path.DirectorySeparatorChar));if(parent==current)break;current=parent;
   }
  }
@@ -410,6 +468,10 @@ static partial class Native {
  }
  internal static bool CheckData(){
   try{
+#if !D_DRIVE
+   // An inaccessible pre-existing data folder must not mask an unsafe parent.
+   CheckPhysicalParents(Path.GetFullPath(Root),Directory.Exists,path=>new DirectoryInfo(path).GetAccessControl(),VerifiedNtfsRoot);
+#endif
    DirectPath(Root);
    if(!ExistingDirectory(Root))return false;
    CheckPrivateAcl(new DirectoryInfo(Root).GetAccessControl());

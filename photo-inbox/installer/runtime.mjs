@@ -1,3 +1,5 @@
+import {protectServiceLine} from '../desktop/channel-guard.mjs';
+import {createLineAdapter} from '../transport.mjs';
 import net from 'node:net';
 import path from 'node:path';
 import {readFile,writeFile,rename,mkdir} from 'node:fs/promises';
@@ -48,7 +50,8 @@ const tunnelSpawn=independent?(_file,args,options)=>{
  independent.verify();
  return spawn(path.join(independent.payload,'cloudflared.exe'),args,{...options,shell:false,windowsHide:true,cwd:independent.payload});
 }:undefined;
-const service=createPhotoService({assertReceipt,spawn:tunnelSpawn,appData:config.appData,destination:config.destination,allowInvalidDestination:true,allowNetwork:network,channelSecret:credentialValue.secret,accessToken:credentialValue.token,accepting,...(synthetic?{accountId:config.syntheticAccountId}:{})});
+const managedLine=network?protectServiceLine(createLineAdapter({accessToken:credentialValue.token,allowNetwork:true}),root):undefined;
+const service=createPhotoService({line:managedLine,assertReceipt,spawn:tunnelSpawn,appData:config.appData,destination:config.destination,allowInvalidDestination:true,allowNetwork:network,channelSecret:credentialValue.secret,accessToken:credentialValue.token,accepting,...(synthetic?{accountId:config.syntheticAccountId}:{})});
 if(!existsSync(path.join(root,'initialized'))){
  service.core.settings.updateGlobal({destination:config.destination,...(config.naming?{naming:config.naming}:{}),...(config.mode?{mode:config.mode}:{})});
  if(config.project){const template=service.core.settings.getTemplate('default');template.fields.find(f=>f.id==='project').defaultValue=config.project;service.core.settings.saveTemplate(template);}

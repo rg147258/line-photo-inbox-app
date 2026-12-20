@@ -43,8 +43,8 @@ function checkWorkflow(source){
       const block=body.join('\n')+'\n';
       assert.match(block,/npm\.cmd test -- --test-reporter=tap/);
       assert.match(block,/'fail','cancelled','skipped','todo'/);
-      assert.ok(block.includes('$total -lt 398 '));
-      assert.equal(digest(block),'46519a0a92af0cf5ab746e742e2ad045579e815cae59b46892450934db2dae2e');
+      assert.ok(block.includes('$total -lt 410 '));
+      assert.equal(digest(block),'a3610786078e62d0f0ba67396220b780b72ce9eba9cced7882bdaa02216c2641');
     }else{
       expect('      - run: node node_modules/electron/install.js');
       expect('      - name: Exercise current standard package on a disposable runner');
@@ -215,7 +215,7 @@ test('手動流程反例拒絕自動觸發、可寫權限、外傳、版本漂�
     ['actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1','actions/checkout@v7'],
     ['actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce','actions/setup-node@main'],
     ['--ignore-scripts','--ignore-scripts=false'],['npm.cmd test','echo skipped'],
-    ['-lt 398','-lt 390'],['-lt 398','-lt 397'],
+    ['-lt 410','-lt 390'],['-lt 410','-lt 409'],
     ['ci-issue20-e2e.mjs','ci-issue20-repro.mjs'],['ci-issue27-e2e.mjs','ci-issue27-e2e.mjs --d-drive'],
     ['PHOTO_INBOX_DISABLE_TUNNEL','EXTERNAL_ENDPOINT'],['    needs: node-tests','    if: always()'],
     ['jobs:','env:\n  USER_INPUT: ${{ secrets.UNEXPECTED }}\njobs:']

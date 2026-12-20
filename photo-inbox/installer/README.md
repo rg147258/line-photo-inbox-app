@@ -1,5 +1,7 @@
 # Windows 安裝與維護
 
+0.0.7 測試版請從完整解壓的 Choose.exe 選擇模式。登入版僅限新裝，請參閱隨包教學第 23～25 頁。以下單一安裝檔與服務維護說明供開機版使用，並不代表實機驗收通過。
+
 單一 `LINEPhotoInbox-版本-Setup.exe` 使用 Windows .NET Framework 原生精靈，內嵌 Node、Electron、cloudflared、產品程式、使用前須知與 `LINE拍照收件小幫手_教學.pdf`。精靈第 2 頁與安裝後後台均交由 Windows 系統預設 PDF 程式開啟該檔；第 1 頁的須知行為不變。
 
 一般使用者雙擊精靈，完成十頁設定。權限提升由 Windows 的 administrator manifest 處理；第一頁先唯讀檢查實體父目錄至根目錄，沒有安裝或服務權限時停止，不要求使用者改執行原則或輸入指令。

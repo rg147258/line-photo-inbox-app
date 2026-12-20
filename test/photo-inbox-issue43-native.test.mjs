@@ -22,6 +22,7 @@ test('Issue 43 C# 專用目錄權限、安全候選位置與目錄身分', {skip
  const result=await run(executable,[]);
  assert.equal(result.code,0,result.stdout+result.stderr);
  assert.match(result.stdout,/PASS issue43 checks=19/);
+ assert.match(result.stdout,/PASS root proof checks=18\b/);
 });
 
 test('固定資料與程式位置在寫入前驗證，精靈不再建立明文金鑰暫存檔',async()=>{

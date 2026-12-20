@@ -31,7 +31,7 @@ jobs:
             return [int]$values[0].Groups[1].Value
           }
           $total = Read-TestTotal 'tests'
-          if ($total -lt 398 -or (Read-TestTotal 'pass') -ne $total) { throw 'Incomplete test suite' }
+          if ($total -lt 410 -or (Read-TestTotal 'pass') -ne $total) { throw 'Incomplete test suite' }
           foreach ($field in 'fail','cancelled','skipped','todo') {
             if ((Read-TestTotal $field) -ne 0) { throw "Unexpected $field count" }
           }

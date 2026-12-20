@@ -1,7 +1,20 @@
-import {spawn as nativeSpawn} from 'node:child_process';
+import {spawn as nativeSpawn,execFile} from 'node:child_process';
+import path from 'node:path';
+import {promisify} from 'node:util';
+const run=promisify(execFile);
+export function localPort(text,pid){
+ if(!Number.isSafeInteger(pid)||pid<1)return null;
+ const rows=text.split(/\r?\n/).map(s=>s.trim().split(/\s+/)).filter(r=>r[0]==='TCP'&&r[2]==='0.0.0.0:0'&&Number(r[4])===pid&&/^127\.0\.0\.1:\d+$/.test(r[1]));
+ return rows.length===1?Number(rows[0][1].split(':')[1]):null;
+}
+async function ownerPort(proc){
+ if(!proc.pid||process.platform!=='win32'||proc.exitCode!=null)return null;
+ const {stdout}=await run(path.join(process.env.SystemRoot,'System32','netstat.exe'),['-ano','-p','tcp'],{timeout:3000,windowsHide:true,maxBuffer:4194304});
+ return localPort(stdout,proc.pid);
+}
 
 // 預設不啟動外部程序。真正 Quick Tunnel 須另有執行授權，測試只注入 mock spawn。
-export function createTunnelController({line, executable = 'cloudflared', spawn, allowNetwork = false, metricsFetcher, onBaseUrl = () => {}, retryDelays = [5000, 15000, 60000, 300000], startupTimeoutMs = 60000, setTimer = setTimeout, clearTimer = clearTimeout, setStartupTimer = setTimeout, clearStartupTimer = clearTimeout, setProbeTimer = setInterval, clearProbeTimer = clearInterval, now = Date.now} = {}) {
+export function createTunnelController({line, executable = 'cloudflared', spawn, allowNetwork = false, metricsFetcher, resolvePort = ownerPort, onBaseUrl = () => {}, retryDelays = [5000, 15000, 60000, 300000], startupTimeoutMs = 60000, setTimer = setTimeout, clearTimer = clearTimeout, setStartupTimer = setTimeout, clearStartupTimer = clearTimeout, setProbeTimer = setInterval, clearProbeTimer = clearInterval, now = Date.now} = {}) {
   const launch = spawn || (allowNetwork ? nativeSpawn : null);
   const readMetrics = metricsFetcher || (allowNetwork ? fetch : null);
   const state = {tunnel: 'stopped', webhook: 'unknown', credentials: 'unknown', error: null};
@@ -42,8 +55,18 @@ export function createTunnelController({line, executable = 'cloudflared', spawn,
     if(base&&currentGeneration===generation&&base!==lastBase){clearStartup();failures=0;clearRetryState();state.tunnel='running';state.error=null;enqueue(base,currentGeneration);}return base;
   }
   async function probeQuickTunnel(currentGeneration){
-    if(!readMetrics||currentGeneration!==generation)return;
-    try{const response=await readMetrics('http://127.0.0.1:20241/quicktunnel',{redirect:'error',signal:AbortSignal.timeout(2000)});if(response.ok)discovered(await response.text(),currentGeneration);}catch{/* cloudflared metrics 尚未就緒，稍後重試 */}
+    if(!readMetrics||currentGeneration!==generation||lastBase)return;
+    try{
+      const proc=child;
+      if(!proc)return;
+      const port=await resolvePort(proc);
+      if(!Number.isInteger(port)||port<1||port>65535||child!==proc||lastBase||currentGeneration!==generation)return;
+      const response=await readMetrics('http://127.0.0.1:'+port+'/quicktunnel',{redirect:'error',signal:AbortSignal.timeout(2000)});
+      if(!response.ok)return;
+      const body=await response.text();
+      if(await resolvePort(proc)!==port)return;
+      if(child===proc&&!lastBase&&currentGeneration===generation)discovered(body,currentGeneration);
+    }catch{/* cloudflared metrics 尚未就緒，稍後重試 */}
   }
   function scheduleRetry(currentGeneration,code){
     if(currentGeneration!==generation||!config)return;
