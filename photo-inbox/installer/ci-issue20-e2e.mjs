@@ -47,7 +47,23 @@ try{
  for await(const chunk of createReadStream(binary))checksum.update(chunk);
  assert.equal(checksum.digest('hex'),report.installer.sha256);
  const sleepTimeouts=()=>run('powercfg.exe',['/query','SCHEME_CURRENT','SUB_SLEEP','STANDBYIDLE']).match(/0x[0-9a-fA-F]{8}/g).slice(-2);
- const parentSecurity=()=>ps('[string]::Join(";",@($env:ProgramFiles,$env:ProgramData | ForEach-Object {(Get-Acl -LiteralPath $_).Sddl}))').trim();
+ // 只讓 Windows PowerShell 子程序建立自己的模組路徑，避免載入呼叫端的 PowerShell 7 模組。
+ const parentSecurity=()=>{
+  const env={...process.env};
+  for(const key of Object.keys(env))if(key.toUpperCase()==='PSMODULEPATH')delete env[key];
+  const script=[
+   "$ErrorActionPreference='Stop'",
+   'foreach($root in @($env:ProgramFiles,$env:ProgramData)){',
+   ' $descriptor=(Get-Acl -LiteralPath $root -ErrorAction Stop).Sddl',
+   " if([string]::IsNullOrWhiteSpace($descriptor)){throw 'PARENT_ACL_EMPTY'}",
+   ' $descriptor',
+   '}'
+  ].join('\n');
+  const rows=run('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{env}).trim().split(/\r?\n/);
+  assert.ok(rows.length===2&&rows.every(row=>row.trim().length>0&&row.includes('D:')),'PARENT_ACL_INCOMPLETE');
+  // 比對兩份完整描述，錯誤報告只顯示摘要，避免留下帳戶識別資訊。
+  return digest(JSON.stringify(rows));
+ };
  const originalParents=parentSecurity();
  assert.ok(originalParents.length>0);
  const originalTimeouts=sleepTimeouts();
