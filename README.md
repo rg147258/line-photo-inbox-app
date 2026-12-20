@@ -1,8 +1,8 @@
 # LINE 拍照收件小幫手
 
-**Windows 0.0.7 公開測試版**　[下載及核對檔案](https://github.com/rg147258/line-photo-inbox-app/releases/tag/v0.0.7-preview.1) · [50 頁使用教學](docs/photo-inbox/tutorial/LINE拍照收件小幫手_教學.pdf) · [使用前須知](photo-inbox/installer/使用前須知.txt)
+**Windows v1.0.0 正式版**　[下載及核對檔案](https://github.com/rg147258/line-photo-inbox-app/releases/tag/v1.0.0) · [50 頁使用教學](docs/photo-inbox/tutorial/LINE拍照收件小幫手_教學.pdf) · [使用前須知](photo-inbox/installer/使用前須知.txt)
 
-僅供新裝試用。請用專用測試帳號，保留手機原照，勿用於正式收件。未簽署 Windows 程式，遇安全警告或權限攔阻請停止，勿關閉保護。請勿覆蓋原有安裝或接管正式帳號。
+本包供首次安裝。建議使用專用 LINE 官方帳號，先傳一張照片確認收件，並保留手機原照。未簽署 Windows 程式，遇安全警告或權限攔阻請停止，勿關閉保護。請勿覆蓋原有安裝或接管正式帳號。
 
 完整解壓縮後以一般帳號開啟 `Choose.exe`。個人電腦建議「登入後收件」，關閉視窗仍在背景運作，登出就停止。「開機就收件」需管理員，尚未完成實機驗收。這份組合不含 D 槽獨立服務包。
 
@@ -48,7 +48,7 @@ npm.cmd test
 
 ### 回報問題時，請先保護現場資料
 
-測試版未接上正式更新來源或問題回報站台。若使用[問題回報表](.github/ISSUE_TEMPLATE/feedback.yml)，請優先用虛構的資料重現，只列發生步驟、預期與實際結果、程式版本、Windows 版本和錯誤代碼。
+本版未接上正式更新來源或問題回報站台。若使用[問題回報表](.github/ISSUE_TEMPLATE/feedback.yml)，請優先用虛構的資料重現，只列發生步驟、預期與實際結果、程式版本、Windows 版本和錯誤代碼。
 
 不要貼帳號金鑰、密碼、收件照片、姓名、群組、工地位置、完整檔案路徑或未遮蔽的截圖。若發現可能洩露資料的問題，先停止測試，請勿將敏感細節貼到公開留言。
 

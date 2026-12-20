@@ -1,6 +1,6 @@
 # Windows 安裝與維護
 
-0.0.7 測試版請從完整解壓的 Choose.exe 選擇模式。登入版僅限新裝，請參閱隨包教學第 23～25 頁。以下單一安裝檔與服務維護說明供開機版使用，並不代表實機驗收通過。
+v1.0.0 正式版請從完整解壓的 Choose.exe 選擇模式。登入版僅限新裝，請參閱隨包教學第 23～25 頁。以下單一安裝檔與服務維護說明供開機版使用，並不代表實機驗收通過。
 
 單一 `LINEPhotoInbox-版本-Setup.exe` 使用 Windows .NET Framework 原生精靈，內嵌 Node、Electron、cloudflared、產品程式、使用前須知與 `LINE拍照收件小幫手_教學.pdf`。精靈第 2 頁與安裝後後台均交由 Windows 系統預設 PDF 程式開啟該檔；第 1 頁的須知行為不變。
 
@@ -24,7 +24,7 @@
 收件位置維持獨立，不隨移除清理
 ```
 
-- 使用 Node 24，在 Windows x64、已備妥鎖檔相依與 Electron 的工作副本執行 `node photo-inbox/installer/build.mjs --version=0.6.2 --d-drive`。產物 `LINEPhotoInbox-0.6.2-D-Setup.exe` 與 `build-0.6.2-D.json` 有獨立檔名。專用包使用編譯條件與內嵌套件標記，不接受外部配置檔、舊版更新來源或任意路徑。一般版不使用這個選項。
+- 使用 Node 24，在 Windows x64、已備妥鎖檔相依與 Electron 的工作副本執行 `node photo-inbox/installer/build.mjs --version=1.0.0 --d-drive`。產物 `LINEPhotoInbox-1.0.0-D-Setup.exe` 與 `build-1.0.0-D.json` 有獨立檔名。專用包使用編譯條件與內嵌套件標記，不接受外部配置檔、舊版更新來源或任意路徑。一般版不使用這個選項。
 - 先驗 Windows 與專用位置的實體路徑、擁有者和整條父目錄權限。與舊狀態、同名目錄或登記衝突即停。僅首次新建的專用目錄在建立當下套入權限。拒絕其他使用者能替換本體或修改安全設定的環境，不修改根目錄與共用目錄。一般帳號不需自行調整權限，管理員核准仍由本人操作。
 - 系統入口會讓整顆磁碟多一條存取路徑。建立前核對專屬目錄，建立後由 Windows 讀回磁碟區識別與目標。登記僅保存格式、磁碟區識別、目錄識別摘要。服務、排程、捷徑及移除採原碟入口，失聯或識別變更後停止。服務和後台再比對兩條路徑所指檔案。此設計須在真正的隔離機驗證。[Windows 掛載資料夾](https://learn.microsoft.com/en-us/windows/win32/fileio/volume-mount-points) · [建立](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setvolumemountpointw) · [核對磁碟區](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumenameforvolumemountpointw)
 - Profiles 依執行帳號分隔。以同一管理員帳號提權時屬於同一執行身分。SYSTEM 和管理員仍是受信任主體。新安裝不讀取、搬移或刪除原 C 槽資料。第 8 頁睡眠選項預設不勾，更新和重裝不自動變更。

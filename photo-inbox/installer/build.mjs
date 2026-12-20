@@ -12,7 +12,7 @@ import {includeProductFile,verifyExpandedPayload} from './verify-payload.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url));
 const repo=path.resolve(here,'../..');
 const argument=name=>process.argv.find(x=>x.startsWith(`--${name}=`))?.slice(name.length+3);
-const version=argument('version')||'0.4.0';
+const version=argument('version')||JSON.parse(await readFile(path.join(repo,'package.json'),'utf8')).version;
 if(!/^\d+\.\d+\.\d+$/.test(version))throw Error('VERSION_INVALID');
 const independent=process.argv.includes('--d-drive');
 if(independent&&argument('native-source'))throw Error('D_PACKAGE_REQUIRES_CURRENT_SOURCE');

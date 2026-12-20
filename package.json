@@ -1,6 +1,6 @@
 {
   "name": "line-photo-inbox",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "LINE 拍照收件小幫手：Windows 收件、浮水印與桌面管理",
   "type": "module",

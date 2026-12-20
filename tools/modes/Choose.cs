@@ -122,7 +122,7 @@ internal sealed class Choose : Form {
   parent.Controls.Add(c);return c;
  }
  internal Choose(){
-  Text="LINE 拍照收件小幫手   ·   本機測試版";StartPosition=FormStartPosition.CenterScreen;
+  Text="LINE 拍照收件小幫手 v1.0.0 正式版";StartPosition=FormStartPosition.CenterScreen;
   FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;AutoScaleMode=AutoScaleMode.None;
   ClientSize=new Size(690,520);BackColor=Color.FromArgb(248,246,237);
   Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
