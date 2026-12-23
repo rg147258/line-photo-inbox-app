@@ -34,13 +34,19 @@ export function createLineAdapter({accessToken, fetcher, allowNetwork = false} =
     if (!response.ok) throw safeError(`LINE_HTTP_${response.status}`, {status: response.status});
     return response;
   }
+  // 標頭已到但內容中斷、逾時或無法解析時，結果同樣不明；統一代碼，守門內外的讀回才會一致。
+  async function requestJson(url) {
+    const response = await request(url);
+    try { return await response.json(); }
+    catch { throw safeError('LINE_RESULT_UNKNOWN'); }
+  }
   const endpoint = 'https://api.line.me/v2/bot/channel/webhook/endpoint';
   const menuPath = id => {
     if (!/^richmenu-[A-Za-z0-9_-]{1,160}$/.test(id || '')) throw Error('RICH_MENU_ID_INVALID');
     return `https://api.line.me/v2/bot/richmenu/${id}`;
   };
   return {
-    async botInfo() { return (await request('https://api.line.me/v2/bot/info')).json(); },
+    async botInfo() { return requestJson('https://api.line.me/v2/bot/info'); },
     async listRichMenus() { return (await request('https://api.line.me/v2/bot/richmenu/list')).json(); },
     async createRichMenu(menu) {
       return (await request('https://api.line.me/v2/bot/richmenu', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(menu)})).json();
@@ -81,7 +87,7 @@ export function createLineAdapter({accessToken, fetcher, allowNetwork = false} =
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/webhook') throw Error('WEBHOOK_URL_INVALID');
       await request(endpoint, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({endpoint: parsed.href})});
     },
-    async readWebhook() { return (await request(endpoint)).json(); }
+    async readWebhook() { return requestJson(endpoint); }
   };
 }
 

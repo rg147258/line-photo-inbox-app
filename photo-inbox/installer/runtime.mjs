@@ -65,7 +65,7 @@ const credentials={status:async()=>({stored:true,connected:!credentialRestartReq
  credentialValue={secret:value.secret,token:value.token};credentialRestartRequired=true;return {stored:true,connected:false,restartRequired:true};
 }};
 const noDialog=async()=>{throw Error('請由本機後台選擇檔案');};
-const managedService={...service,async rebuildRichMenu(){if(credentialRestartRequired)throw Error('圖文選單尚未重建：新憑證已儲存，請先重新啟動背景服務');return service.rebuildRichMenu();},status(){const status={...service.status(),version};if(credentialRestartRequired){status.connection={...status.connection,credentials:'restart_required',webhook:'unknown'};status.richMenu={state:'uncreated',code:'CREDENTIAL_RESTART_REQUIRED',stage:'credentials',reason:'新憑證已儲存，請先重新啟動背景服務再重建選單'};}return status;},exportErrors(){return service.exportErrors().map(row=>({...row,version}));}};
+const managedService={...service,async rebuildRichMenu(){if(credentialRestartRequired)throw Error('圖文選單尚未重建：新憑證已儲存，請先重新啟動背景服務');return service.rebuildRichMenu();},status(){const status={...service.status(),version};if(credentialRestartRequired){status.connection={...status.connection,credentials:'restart_required',webhook:'unknown',webhookRetryAttempt:undefined,webhookRetryAt:undefined};status.richMenu={state:'uncreated',code:'CREDENTIAL_RESTART_REQUIRED',stage:'credentials',reason:'新憑證已儲存，請先重新啟動背景服務再重建選單'};}return status;},exportErrors(){return service.exportErrors().map(row=>({...row,version}));}};
 async function moveWithoutReplace(source,target){
  try{await run(host,['--import-publish',source,target],{windowsHide:true,timeout:10000});return true;}
  catch(error){if(error.code===73)return false;throw Object.assign(Error(),{importCode:'PUBLISH'});}

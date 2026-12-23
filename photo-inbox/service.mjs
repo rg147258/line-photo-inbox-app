@@ -11,7 +11,7 @@ import {sanitizeErrorExport} from './export-errors.mjs';
 /** Stage 1 composition API. Credentials are supplied in memory by the local host;
  * there is no HTTP management route, .env loader, installer or Windows service. */
 export function createPhotoService(options){
- const {channelSecret,accessToken,allowNetwork=false,fetcher,tunnelFetcher,spawn,tunnelRetryDelays,tunnelStartupTimeoutMs,tunnelSetTimer,tunnelClearTimer,tunnelSetStartupTimer,tunnelClearStartupTimer,tunnelSetProbeTimer,tunnelClearProbeTimer,publicBaseUrl,now=Date.now,accepting=()=>true,richMenuImagePath,loadRichMenuImage,accountId,storageAccountId='local',...rest}=options;
+ const {channelSecret,accessToken,allowNetwork=false,fetcher,tunnelFetcher,spawn,tunnelRetryDelays,webhookRetryDelays,tunnelStartupTimeoutMs,tunnelSetTimer,tunnelClearTimer,tunnelSetStartupTimer,tunnelClearStartupTimer,tunnelSetProbeTimer,tunnelClearProbeTimer,publicBaseUrl,now=Date.now,accepting=()=>true,richMenuImagePath,loadRichMenuImage,accountId,storageAccountId='local',...rest}=options;
  let baseUrl=publicBaseUrl,publisher;const line=options.line||createLineAdapter({accessToken,fetcher,allowNetwork});
  // LINE 的 bot userId 只用於驗證 webhook destination；資料持續寫入既有
  // local 分區，讓升級前的核准、群組、收件及設定不需搬表即可延續。
@@ -33,7 +33,7 @@ export function createPhotoService(options){
   accountRefresh=refreshAccount().finally(()=>{accountRefresh=null;nextAccountRefresh=now()+30000;});return accountRefresh;
  }
  const handler=createPublicHandler({channelSecret,now,accepting,authorizeDestination,ingest:events=>core.ingest(events),resolveImage:publisher.resolve});
- const tunnel=createTunnelController({line,spawn,allowNetwork,metricsFetcher:tunnelFetcher,retryDelays:tunnelRetryDelays,startupTimeoutMs:tunnelStartupTimeoutMs,setTimer:tunnelSetTimer,clearTimer:tunnelClearTimer,setStartupTimer:tunnelSetStartupTimer,clearStartupTimer:tunnelClearStartupTimer,setProbeTimer:tunnelSetProbeTimer,clearProbeTimer:tunnelClearProbeTimer,now,onBaseUrl:base=>{baseUrl=base;}});
+ const tunnel=createTunnelController({line,spawn,allowNetwork,metricsFetcher:tunnelFetcher,retryDelays:tunnelRetryDelays,webhookRetryDelays,startupTimeoutMs:tunnelStartupTimeoutMs,setTimer:tunnelSetTimer,clearTimer:tunnelClearTimer,setStartupTimer:tunnelSetStartupTimer,clearStartupTimer:tunnelClearStartupTimer,setProbeTimer:tunnelSetProbeTimer,clearProbeTimer:tunnelClearProbeTimer,now,onBaseUrl:base=>{baseUrl=base;}});
  const menuManager=createRichMenuManager({db:core.db,line,imagePath:richMenuImagePath,loadImage:loadRichMenuImage,now});
  let menuAttempted=false;
  const ensureRichMenu=()=>{if(!accepting())return Promise.resolve({state:'uncreated',reason:'背景服務正在更新，稍後再試'});menuAttempted=true;return menuManager.ensure();};

@@ -13,46 +13,99 @@ async function ownerPort(proc){
  return localPort(stdout,proc.pid);
 }
 
+const webhookErrorCodes = new Set([
+  'LINE_RESULT_UNKNOWN', 'LINE_CREDENTIAL_MISSING', 'LINE_NETWORK_DISABLED', 'ACCOUNT',
+  'WEBHOOK_OCCUPIED', 'WEBHOOK_INVALID', 'WEBHOOK_URL_INVALID', 'ERR_INVALID_URL',
+  'ORIGINAL_INVALID', 'WRONG_BACKUP', 'OUTSIDE', 'LINK',
+  'READBACK_FAILED', 'WEBHOOK_READBACK_FAILED', 'WEBHOOK_READBACK_MISMATCH'
+]);
+function webhookFailure(error, fallback) {
+  const original = error?.code || error?.message;
+  if (typeof original === 'string' && /^LINE_HTTP_\d{3}(?![\s\S])/.test(original)) {
+    return {code: original, retry: /^LINE_HTTP_(400|408|429|5\d{2})$/.test(original)};
+  }
+  if (webhookErrorCodes.has(original)) {
+    return {code: original, retry: ['LINE_RESULT_UNKNOWN', 'READBACK_FAILED', 'WEBHOOK_READBACK_FAILED', 'WEBHOOK_READBACK_MISMATCH'].includes(original)};
+  }
+  // 未帶代碼的讀回例外（例如回應無法解析）可以依發生階段辨識。
+  return {code: fallback, retry: fallback === 'WEBHOOK_READBACK_FAILED' && !error?.code &&
+    (error?.constructor === Error || error instanceof SyntaxError)};
+}
+
 // 預設不啟動外部程序。真正 Quick Tunnel 須另有執行授權，測試只注入 mock spawn。
-export function createTunnelController({line, executable = 'cloudflared', spawn, allowNetwork = false, metricsFetcher, resolvePort = ownerPort, onBaseUrl = () => {}, retryDelays = [5000, 15000, 60000, 300000], startupTimeoutMs = 60000, setTimer = setTimeout, clearTimer = clearTimeout, setStartupTimer = setTimeout, clearStartupTimer = clearTimeout, setProbeTimer = setInterval, clearProbeTimer = clearInterval, now = Date.now} = {}) {
+export function createTunnelController({line, executable = 'cloudflared', spawn, allowNetwork = false, metricsFetcher, resolvePort = ownerPort, onBaseUrl = () => {}, retryDelays = [5000, 15000, 60000, 300000], webhookRetryDelays = [5000, 15000, 30000, 60000, 300000], startupTimeoutMs = 60000, setTimer = setTimeout, clearTimer = clearTimeout, setStartupTimer = setTimeout, clearStartupTimer = clearTimeout, setProbeTimer = setInterval, clearProbeTimer = clearInterval, now = Date.now} = {}) {
   const launch = spawn || (allowNetwork ? nativeSpawn : null);
   const readMetrics = metricsFetcher || (allowNetwork ? fetch : null);
   const state = {tunnel: 'stopped', webhook: 'unknown', credentials: 'unknown', error: null};
   let child = null, output = '', queue = Promise.resolve(), generation = 0, lastBase = null, probe = Promise.resolve(), probeTimer = null, retryTimer = null, startupTimer = null, failures = 0, config = null;
-  const safeCode=(error,fallback)=>/^LINE_HTTP_\d{3}$/.test(error?.code||'')?error.code:fallback;
+  let webhookRetryTimer = null, webhookFailures = 0, webhookRevision = 0;
   const retryDelay=attempt=>retryDelays[Math.min(attempt-1,retryDelays.length-1)]??300000;
   const clearRetryState=()=>{delete state.retryAttempt;delete state.retryAt;};
   const clearProbe=()=>{if(probeTimer)clearProbeTimer(probeTimer);probeTimer=null;};
   const clearStartup=()=>{if(startupTimer)clearStartupTimer(startupTimer);startupTimer=null;};
   const cancelRetry=()=>{if(retryTimer){clearTimer(retryTimer);retryTimer=null;}};
-  function enqueue(base, currentGeneration) {
-    lastBase=base;
+  const clearWebhookRetryState = () => {delete state.webhookRetryAttempt;delete state.webhookRetryAt;};
+  function resetWebhookRetry() {
+    if (webhookRetryTimer !== null) clearTimer(webhookRetryTimer);
+    webhookRetryTimer = null;
+    webhookFailures = 0;
+    clearWebhookRetryState();
+  }
+  function invalidateWebhook() {
+    webhookRevision += 1;
+    resetWebhookRetry();
+  }
+  function currentWebhook(currentGeneration, revision) {
+    return currentGeneration === generation && revision === webhookRevision && child && state.tunnel === 'running';
+  }
+  function scheduleWebhookRetry(base, currentGeneration, revision) {
+    const attempt = ++webhookFailures;
+    const delay = webhookRetryDelays[Math.min(attempt - 1, webhookRetryDelays.length - 1)] ?? 300000;
+    state.webhookRetryAttempt = attempt;
+    state.webhookRetryAt = now() + delay;
+    const timer = setTimer(() => {
+      if (webhookRetryTimer !== timer || !currentWebhook(currentGeneration, revision)) return;
+      webhookRetryTimer = null;
+      enqueue(base, currentGeneration, revision);
+    }, delay);
+    webhookRetryTimer = timer;
+    timer?.unref?.();
+  }
+  function enqueue(base, currentGeneration, revision = webhookRevision) {
     queue = queue.then(async () => {
-      if (currentGeneration !== generation) return;
+      if (!currentWebhook(currentGeneration, revision)) return;
+      clearWebhookRetryState();
       state.webhook = 'updating';
+      state.error = null;
+      let fallback = 'WEBHOOK_UPDATE_FAILED';
       try {
         const endpoint = `${base}/webhook`;
-        try{await line.updateWebhook(endpoint);}catch(error){throw Object.assign(error,{webhookCode:safeCode(error,'WEBHOOK_UPDATE_FAILED')});}
-        let result;try{result=await line.readWebhook();}catch(error){throw Object.assign(error,{webhookCode:safeCode(error,'WEBHOOK_READBACK_FAILED')});}
-        if (currentGeneration !== generation) return;
-        if (result.endpoint !== endpoint) throw Error('WEBHOOK_READBACK_MISMATCH');
+        await line.updateWebhook(endpoint);
+        if (!currentWebhook(currentGeneration, revision)) return;
+        fallback = 'WEBHOOK_READBACK_FAILED';
+        const result = await line.readWebhook();
+        if (!currentWebhook(currentGeneration, revision)) return;
+        if (result?.endpoint !== endpoint) throw Error('WEBHOOK_READBACK_MISMATCH');
+        fallback = null;
         state.credentials = 'accepted';
         state.webhook = result.active === false ? 'inactive' : 'configured';
-        state.error = null;
+        resetWebhookRetry();
         await onBaseUrl(base);
       } catch (error) {
-        if (currentGeneration !== generation) return;
+        if (!currentWebhook(currentGeneration, revision)) return;
         state.webhook = 'failed';
-        state.credentials = /401|403|CREDENTIAL/.test(error.code || error.message) ? 'rejected' : 'unknown';
-        // 不保存例外全文：可能含憑證、限時連結或實際 tunnel 網址。
-        state.error = error.webhookCode||(/READBACK_MISMATCH/.test(error.message)?'WEBHOOK_READBACK_MISMATCH':'WEBHOOK_UPDATE_FAILED');
+        // 只公開安全代碼，例外原文可能含憑證或實際網址。
+        const failure = fallback ? webhookFailure(error, fallback) : {code: 'WEBHOOK_UPDATE_FAILED', retry: false};
+        state.credentials = ['LINE_HTTP_401', 'LINE_HTTP_403', 'LINE_CREDENTIAL_MISSING'].includes(failure.code) ? 'rejected' : 'unknown';
+        state.error = failure.code;
+        if (failure.retry) scheduleWebhookRetry(base, currentGeneration, revision);
       }
     });
     return queue;
   }
   function discovered(text,currentGeneration){
     const matches=[...String(text).matchAll(/https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com/gi)],base=matches.at(-1)?.[0]?.toLowerCase();
-    if(base&&currentGeneration===generation&&base!==lastBase){clearStartup();failures=0;clearRetryState();state.tunnel='running';state.error=null;enqueue(base,currentGeneration);}return base;
+    if(base&&currentGeneration===generation&&base!==lastBase){invalidateWebhook();lastBase=base;clearStartup();failures=0;clearRetryState();state.tunnel='running';state.error=null;enqueue(base,currentGeneration);}return base;
   }
   async function probeQuickTunnel(currentGeneration){
     if(!readMetrics||currentGeneration!==generation||lastBase)return;
@@ -76,7 +129,7 @@ export function createTunnelController({line, executable = 'cloudflared', spawn,
   }
   function failed(currentGeneration,code){
     if(currentGeneration!==generation)return;
-    const retryGeneration=++generation;scheduleRetry(retryGeneration,code);
+    const retryGeneration=++generation;invalidateWebhook();scheduleRetry(retryGeneration,code);
   }
   function spawnAttempt({reconnecting=false}={}){
       if (!config||child) return;
@@ -105,22 +158,22 @@ export function createTunnelController({line, executable = 'cloudflared', spawn,
       launched.once('exit',()=>finish('TUNNEL_EXITED'));
   }
   function restartNow(){
-    cancelRetry();clearStartup();clearProbe();const running=child;child=null;++generation;lastBase=null;output='';
+    invalidateWebhook();cancelRetry();clearStartup();clearProbe();const running=child;child=null;++generation;lastBase=null;output='';
     if(running){try{running.kill();}catch{}}
     spawnAttempt({reconnecting:true});
   }
   return {
     start({enabled = false, localUrl} = {}) {
-      if (!enabled) { config=null;state.tunnel = 'disabled'; return; }
+      if (!enabled) { invalidateWebhook();config=null;state.tunnel = 'disabled'; return; }
       if (child) throw Error('TUNNEL_ALREADY_STARTED');
       if (!launch) throw Error('TUNNEL_NETWORK_DISABLED');
       const local = new URL(localUrl);
       if (local.protocol !== 'http:' || local.hostname !== '127.0.0.1' || !local.port || local.username || local.password || local.pathname !== '/' || local.search || local.hash) throw Error('TUNNEL_LOCAL_URL_INVALID');
       config={local:local.origin};spawnAttempt();
     },
-    stop() { config=null;++generation;cancelRetry();clearStartup();clearProbe();const running=child;child=null;running?.kill();output='';lastBase=null;failures=0;clearRetryState();state.tunnel='stopped';state.webhook='unreachable';state.error=null; },
+    stop() { config=null;++generation;invalidateWebhook();cancelRetry();clearStartup();clearProbe();const running=child;child=null;running?.kill();output='';lastBase=null;failures=0;clearRetryState();state.tunnel='stopped';state.webhook='unreachable';state.error=null; },
     status() { return structuredClone(state); },
-    async retryWebhook(){if(state.tunnel!=='running'||!child||!lastBase){state.webhook='reconnecting';state.error='WEBHOOK_URL_UNAVAILABLE';if(config)restartNow();return structuredClone(state);}await enqueue(lastBase,generation);return structuredClone(state);},
+    async retryWebhook(){if(state.tunnel!=='running'||!child||!lastBase){state.webhook='reconnecting';state.error='WEBHOOK_URL_UNAVAILABLE';if(config)restartNow();return structuredClone(state);}invalidateWebhook();await enqueue(lastBase,generation);return structuredClone(state);},
     async settled() { await probe;await queue; }
   };
 }
