@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtempSync, readFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {runInNewContext} from 'node:vm';
@@ -199,6 +199,8 @@ const firstBase = 'https://synthetic-first.trycloudflare.com';
 const nextBase = 'https://synthetic-next.trycloudflare.com';
 const localUrl = 'http://127.0.0.1:8000';
 const announce = (child, base = firstBase) => child.stdout.emit('data', Buffer.from(base + '\n'));
+// Windows runner 的 TEMP 可能是 8.3 短路徑，守門會拒絕，先換成實際路徑。
+const temporary = prefix => mkdtempSync(path.join(realpathSync.native(tmpdir()), prefix));
 const lineHttp = status => Object.assign(Error(`LINE_HTTP_${status}`), {code: `LINE_HTTP_${status}`, status});
 
 function webhookHarness(t, line, options = {}) {
@@ -289,7 +291,7 @@ test('54A 只對可分類的暫時性錯誤排重試，狀態不含例外原文'
 
 test('54A 守門讀回不一致會重試，自動重試時發現遭占用就停止', async t => {
   for (const occupied of [false, true]) {
-    const root = mkdtempSync(path.join(tmpdir(), 'webhook-guard-'));
+    const root = temporary('webhook-guard-');
     const account = 'U' + 'a'.repeat(32), original = 'https://synthetic.invalid/webhook';
     const writes = []; let endpoint = original, staleRead = false;
     const rawLine = {
@@ -380,7 +382,7 @@ test('54A 手動重設取代已排入佇列的重試，等執行中的 PUT 結�
 });
 
 test('54A 從服務入口啟動，模擬 PUT 400 後不手動重設也會成功，等待期間可匯出代碼', async t => {
-  const root = mkdtempSync(path.join(tmpdir(), 'webhook-service-'));
+  const root = temporary('webhook-service-');
   const mock = sequencedSpawn(), clock = retryHarness(), requests = [];
   let time = 100000, endpoint;
   const service = createPhotoService({
@@ -474,26 +476,31 @@ test('54A LINE 回應內容中斷或無法解析時，守門內外每一次讀�
     非JSON: () => new Response('<html>synthetic</html>')
   };
   for (const [kind, response] of Object.entries(broken)) for (const guarded of [false, true]) {
-    // 先走一次正常流程數出讀取次數，再逐一弄壞每一次讀取。
-    let total = Infinity;
-    for (let bad = 0; bad <= total; bad++) await t.test(`${kind}｜守門 ${guarded}｜第 ${bad} 次讀取`, async t => {
-      let reads = 0, endpoint = '';
+    const start = (t, bad) => {
+      const seen = {reads: 0, endpoint: ''};
       const raw = createLineAdapter({accessToken: 'synthetic-token', fetcher: async (url, options = {}) => {
-        if (options.method === 'PUT') { endpoint = JSON.parse(options.body).endpoint; return Response.json({}); }
-        if (++reads === bad) return response();
+        if (options.method === 'PUT') { seen.endpoint = JSON.parse(options.body).endpoint; return Response.json({}); }
+        if (++seen.reads === bad) return response();
         if (url.endsWith('/bot/info')) return Response.json({userId: 'U' + 'a'.repeat(32)});
-        return endpoint ? Response.json({endpoint, active: true}) : new Response('{}', {status: 404});
+        return seen.endpoint ? Response.json({endpoint: seen.endpoint, active: true}) : new Response('{}', {status: 404});
       }});
-      const line = guarded ? protectServiceLine(raw, mkdtempSync(path.join(tmpdir(), 'webhook-broken-'))) : raw;
-      const {controller, clock} = webhookHarness(t, line);
+      return {seen, ...webhookHarness(t, guarded ? protectServiceLine(raw, temporary('webhook-broken-')) : raw)};
+    };
+    // 先確認正常流程成功並數出讀取次數，再逐一弄壞每一次讀取。
+    const normal = start(t, 0);
+    await normal.controller.settled();
+    assert.equal(normal.controller.status().webhook, 'configured', normal.controller.status().error);
+    const total = normal.seen.reads;
+    assert.ok(total >= 1 && total <= 10, `讀取次數 ${total}`);
+    for (let bad = 1; bad <= total; bad++) await t.test(`${kind}｜守門 ${guarded}｜第 ${bad} 次讀取`, async t => {
+      const {controller, clock, seen} = start(t, bad);
       await controller.settled();
-      if (bad === 0) { assert.equal(controller.status().webhook, 'configured'); total = reads; return; }
       assert.equal(controller.status().error, 'LINE_RESULT_UNKNOWN');
       assert.equal(controller.status().webhookRetryAttempt, 1);
       clock.runNext();
       await controller.settled();
       assert.equal(controller.status().webhook, 'configured');
-      assert.equal(endpoint, firstBase + '/webhook');
+      assert.equal(seen.endpoint, firstBase + '/webhook');
     });
   }
 });
