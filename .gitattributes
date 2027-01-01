@@ -11,3 +11,4 @@ docs/photo-inbox/tutorial/*.pdf binary
 docs/photo-inbox/tutorial/*.pptx binary
 /NOTICE text eol=lf
 /LICENSE-MIT.txt text eol=lf
+/tools/modes/build.ps1 -text

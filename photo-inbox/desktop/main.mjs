@@ -24,6 +24,7 @@ import {installRelease} from '../installer/release-install.mjs';
 import {createReleaseUpdates} from './release-updates.mjs';
 import {createAutoStart,AUTO_START_ARGUMENT,shouldShowForLaunch} from './auto-start.mjs';
 import {createDesktopStopChannel} from './shutdown-channel.mjs';
+import {connectLoginUpdate,loginUpdateLaunch} from './login-update-ready.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url)),page=new URL('./index.html',import.meta.url).href;
 const iconPath=path.resolve(here,'../assets/app.ico');
@@ -58,8 +59,20 @@ if(loginRoot){
  setInterval(()=>{try{verifyProfile();}catch{app.exit(72);}},1000).unref();
 }else if(testMode)app.setPath('userData',path.resolve(testRoot,'electron'));
 else app.setPath('userData',path.join(app.getPath('appData'),'LINEPhotoInbox'));
-if(!app.requestSingleInstanceLock()){app.quit();}else{
+let loginLaunch={allowed:true};
+if(loginRoot)try{
+ loginLaunch=loginUpdateLaunch(loginRoot,process.argv);
+ if(!loginLaunch.allowed)dialog.showErrorBox('登入版更新','上次更新還沒完成，目前沒有收件。請重新開啟新版資料夾內的 Choose.exe，它會自動處理。');
+}
+catch{
+ loginLaunch={allowed:false};
+ dialog.showErrorBox('登入版更新','更新進度紀錄無法讀取。請重新開啟 Choose.exe 檢查，並保留安裝資料夾。');
+}
+if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
  void app.whenReady().then(async()=>{
+ const confirmLoginUpdate=loginLaunch.id?await connectLoginUpdate(loginRoot,loginLaunch.id,()=>app.exit(1)):null;
+ let rendererReady;
+ const loginUiReady=confirmLoginUpdate?new Promise(resolve=>{rendererReady=resolve;}):null;
  if(backendEvidence){
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.PHOTO_INBOX_CI!=='1'||!installedRoot||!path.isAbsolute(backendEvidence))throw Error('CI 後台截圖環境不正確');
   const ciConfig=JSON.parse(await readFile(path.join(installedRoot,'config.json'),'utf8'));if(ciConfig.synthetic!==true)throw Error('CI 後台截圖只允許合成安裝');
@@ -227,7 +240,11 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    }
    if(op==='state'){
     const state=await controller.invoke(op,p);
-    if(session)return {...state,loginMode:true,status:{...state.status,running:session.running()},autoStart:autoStart.status(),reportIssueEnabled:false};
+    if(session){
+     const loginState={...state,loginMode:true,status:{...state.status,running:session.running()},autoStart:autoStart.status(),reportIssueEnabled:false};
+     rendererReady?.(loginState.version);
+     return loginState;
+    }
     releaseUpdates?.autoCheck(state.global.autoCheckUpdates!==false);
     return {...state,reportIssueEnabled:reporter.enabled,...(releaseEnabled?{release:releaseUpdates.view()}:{})};
    }
@@ -293,7 +310,7 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    throw Error(error instanceof UpdateVerificationError||known.test(error.message)?error.message:'管理操作失敗，請檢查輸入與本機資料夾權限');
   }
  });
- if(session){
+ if(session&&!confirmLoginUpdate){
   const marker=path.join(loginRoot,'Data','startup-request');
   if(existsSync(marker)){
    try{
@@ -334,5 +351,11 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
   void Promise.allSettled([stopImport,download?.shutdown()]).then(()=>session?session.stop():service?service.core.drain():undefined).catch(()=>{}).finally(()=>app.quit());
  });
  app.on('will-quit',()=>{service?.core.close();tray?.destroy();});
+ if(confirmLoginUpdate){
+  const visible=win.isVisible()?Promise.resolve():new Promise(resolve=>win.once('show',resolve));
+  const [version]=await Promise.all([loginUiReady,visible]);
+  await confirmLoginUpdate(version);
+  void session.start();
+ }
  }).catch(()=>{dialog.showErrorBox('LINE 拍照收件小幫手',loginRoot?'登入版無法啟動。請使用原安裝帳號並核對資料位置，勿用管理員重試。':'後台無法啟動。請確認背景服務正常，並以本機管理者權限開啟；依隨包說明檢查權限與版本。');app.exit(1);});
 }

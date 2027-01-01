@@ -9,7 +9,7 @@ internal static class ModeTests {
  [STAThread] static void Main(string[] args){
   Application.EnableVisualStyles();
   var folder=Path.GetFullPath(args[0]);
-  using(var form=new Choose()){
+  using(var form=new Choose(null)){
    Check(!form.next.Enabled&&!form.login.Checked&&!form.service.Checked);
    Check(Setup.Choice(true,true)==Setup.Mode.None);
    Check(Setup.Choice(false,false)==Setup.Mode.None);
