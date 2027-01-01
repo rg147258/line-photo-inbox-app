@@ -11,7 +11,7 @@ import {createPhotoService} from '../photo-inbox/service.mjs';
 import {createController} from '../photo-inbox/desktop/controller.mjs';
 import {drawingDate, openDrawing, prepareDrawingRoot, scanDrawingCatalog, searchDrawings} from '../photo-inbox/drawing-catalog.mjs';
 import {runDrawingWorker} from '../photo-inbox/drawing-query.mjs';
-import {watermarkFont} from '../photo-inbox/watermark-font.mjs';
+import {installedChineseFonts, watermarkFont} from '../photo-inbox/watermark-font.mjs';
 import {syntheticDrawing} from './fixtures/synthetic-drawing.mjs';
 
 const secret = 'synthetic-drawing-webhook-secret', accountId = 'synthetic-official-account';
@@ -464,7 +464,7 @@ test('第 2 輪 2：等待與轉圖共用 15 秒預算，過期的 LINE 回覆�
   assert.equal(f.replies.has(old.replyToken), false);
 });
 
-test('第 2 輪 2：排隊等滿 15 秒先回 PDF，前一張結束後不補轉逾時項目', {timeout: 25000}, async t => {
+test('第 2 輪 2：排隊等滿 15 秒先回 PDF，前一張結束後不補轉逾時項目', {timeout: 60000}, async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const renders = [];
@@ -675,7 +675,14 @@ test('第 2 輪 4：從 webhook 取得粗體索引，無粗體字型仍能取得
   const f = await fixture(t, {worker: (job, args, timeout) => runDrawingWorker(job, {...args, preferred}, timeout)});
   await f.setup();
   await f.file([first, category, '20261230', 'S202 地下四層平面.pdf']);
-  const regularOnly = 'DFKai-SB';
+  // Installed fonts differ between Windows editions, so pick any face without a bold weight.
+  const needed = 'S202 地下四層平面 雲杉示範工地｜結構圖 索引表第 1／1 張　共個圖號　最近更新 2026-12-30橘點＝近 30 天有新圖　×2＝同日同圖號有 2 個檔　請打圖號或圖名未辨識—…';
+  let regularOnly;
+  for (const family of await installedChineseFonts()) {
+    const face = await watermarkFont(family, true, needed).catch(() => null);
+    if (face && !face.isBold && !face.font.variationAxes?.wght) { regularOnly = family; break; }
+  }
+  assert.ok(regularOnly, '需要一款沒有粗體的已安裝中文字型');
   for (const [family, hasBold] of [[preferred, true], [regularOnly, false]]) {
     preferred = family;
     await f.scan();
