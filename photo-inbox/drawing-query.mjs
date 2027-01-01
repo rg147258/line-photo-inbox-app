@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {realpath} from 'node:fs/promises';
 import {Worker} from 'node:worker_threads';
 import {randomBytes} from 'node:crypto';
 import {createTemporaryLinks, PUBLIC_TTL} from './transport.mjs';
@@ -17,6 +18,7 @@ const noSites = '請管理者設定案場';
 const denied = '目前無法查詢這個案場，請重新選擇。';
 const restart = '請輸入「查圖面」重新開始。';
 const failed = '圖面查詢暫時無法使用，請稍後再試。';
+const syncedDefault = 'Windows「文件」位在 OneDrive 裡。請先按「選擇圖說資料夾」改選本機位置。';
 const change = ['換案場', 'sites'];
 const end = ['結束查圖', 'end'];
 const compactId = () => randomBytes(9).toString('base64url');
@@ -35,6 +37,19 @@ const folderContains = (parent, child) => {
   const relative = path.relative(parent, child);
   return !relative || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
 };
+
+export function isOneDrivePath(folder, env = {}) {
+  const windows = path.win32;
+  if (!folder || !windows.isAbsolute(folder)) return false;
+  const normalized = windows.normalize(folder).toLowerCase();
+  const roots = [env.OneDrive, env.OneDriveConsumer, env.OneDriveCommercial]
+    .filter(root => typeof root === 'string' && windows.isAbsolute(root));
+  // 個人與公司 OneDrive 可能並存，環境變數不一定列全，資料夾名稱也要看。
+  return roots.some(root => {
+    const prefix = windows.normalize(root).toLowerCase().replace(/\\+$/, '');
+    return normalized === prefix || normalized.startsWith(prefix + '\\');
+  }) || normalized.split('\\').some(part => /^onedrive(?:$| - )/.test(part));
+}
 
 export async function runDrawingWorker(job, args, timeout) {
   const worker = new Worker(new URL('./drawing-worker.mjs', import.meta.url), {workerData: {job, args}});
@@ -59,6 +74,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
   accepting = () => true, worker = runDrawingWorker}) {
   let store, catalog, config = {enabled: false, root: null};
   let unavailable = false, scanTask, scanError = '', editing = false, closing = false;
+  let setupWarning = '';
   let previewTail = Promise.resolve();
   try {
     store = openDrawingStore(appData);
@@ -117,7 +133,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     if (unavailable) throw Error('圖面目錄無法讀取，請檢查程式資料位置');
     if (editing || scanTask || closing) throw Error('請先等待圖面資料夾操作完成');
   }
-  async function configure({enabled, folder, documents} = {}) {
+  async function configure({enabled, folder, documents, oneDriveEnv = process.env} = {}) {
     editable();
     editing = true;
     try {
@@ -125,14 +141,24 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
       if (folder !== undefined || (enabled === true && !root)) {
         const create = folder === undefined;
         try {
-          const requested = create ? path.join(localDrawingPath(documents), 'LINE圖說資料') : folder;
+          let requested = folder;
+          if (create) {
+            const parent = localDrawingPath(documents);
+            requested = path.join(parent, 'LINE圖說資料');
+            if (isOneDrivePath(parent, oneDriveEnv) || isOneDrivePath(await realpath(parent), oneDriveEnv)) {
+              setupWarning = syncedDefault;
+              return status();
+            }
+          }
           root = await prepareDrawingRoot(await guardedFolder(requested), {create});
         } catch (error) {
           if (error.message.startsWith('圖說資料夾')) throw error;
           throw Error(create ? '圖說資料夾無法在 Windows「文件」下建立，請檢查目前執行身分的存取權' : '圖說資料夾無法使用，請檢查位置與存取權');
         }
       }
-      const next = {enabled: enabled === undefined ? config.enabled : enabled === true, root};
+      const oneDrive = folder === undefined ? config.oneDrive :
+        isOneDrivePath(folder, oneDriveEnv) || isOneDrivePath(root.folder, oneDriveEnv);
+      const next = {enabled: enabled === undefined ? config.enabled : enabled === true, root, oneDrive};
       store ??= openDrawingStore(appData, true);
       store.saveConfig(next);
       if (!sameRoot(root, config.root) || !next.enabled) {
@@ -140,6 +166,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
         clearLinks();
       }
       config = next;
+      setupWarning = '';
       scanError = '';
       return status();
     } finally {
@@ -183,7 +210,8 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     const current = activeCatalog();
     return {
       enabled: config.enabled, folder: config.root?.folder ?? '', scanning: Boolean(scanTask),
-      error: unavailable ? '圖面目錄無法讀取，請檢查程式資料位置' : scanError,
+      oneDrive: config.oneDrive ?? isOneDrivePath(config.root?.folder, process.env),
+      error: unavailable ? '圖面目錄無法讀取，請檢查程式資料位置' : setupWarning || scanError,
       scannedAt: current?.scannedAt ?? null, skipped: current?.skipped ?? 0,
       unidentified: current?.unidentified ?? [], misplaced: current?.misplaced ?? [],
       sites: (current?.sites ?? []).map(({id, name}) => ({id, name}))

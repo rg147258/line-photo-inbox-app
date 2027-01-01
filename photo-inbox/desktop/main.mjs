@@ -205,11 +205,16 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
     catch(err){throw Error('樣板：'+(err.code?'檔案操作失敗':err.message));}
    }
    if(typeof op==='string'&&op.startsWith('report.'))return await reporter.invoke(op,p);
-   if(op==='drawing.choose'){
+   if(op==='drawing.choose'||op==='drawing.toggle'){
+    const {OneDrive,OneDriveConsumer,OneDriveCommercial}=process.env;
+    const oneDriveEnv={OneDrive,OneDriveConsumer,OneDriveCommercial};
+    if(op==='drawing.toggle'){
+     const enabled=p?.enabled===true;
+     return controller.invoke('drawing.configure',{enabled,documents:enabled?app.getPath('documents'):undefined,oneDriveEnv});
+    }
     const selected=await pick({title:'選擇圖說資料夾',properties:['openDirectory','dontAddToRecent','noResolveAliases']});
-    return selected?controller.invoke('drawing.configure',{folder:selected}):null;
+    return selected?controller.invoke('drawing.configure',{folder:selected,oneDriveEnv}):null;
    }
-   if(op==='drawing.toggle')return controller.invoke('drawing.configure',{enabled:p?.enabled===true,documents:app.getPath('documents')});
    if(op==='drawing.configure')throw Error('請從圖面查詢卡設定資料夾');
    if(op==='import.choose'){
     const source=await pick({title:'選擇照片來源資料夾',properties:['openDirectory','dontAddToRecent','noResolveAliases']});

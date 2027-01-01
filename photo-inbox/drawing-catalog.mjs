@@ -82,24 +82,41 @@ export function drawingDate(folder) {
 
 const localDate = ms => new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
 const parsedFloor = Object.fromEntries(Array.from('零一二三四五六七八九十壹貳參肆伍陸柒捌玖拾').map((char, i) => [char, i <= 10 ? i : i - 10]));
-function foldFloor(value) {
-  return value.normalize('NFKC').toLowerCase().replace(/[零一二三四五六七八九十壹貳參肆伍陸柒捌玖拾兩]+(?=層|樓)/gu, chars => {
-    const parts = Array.from(chars, char => char === '兩' ? 2 : parsedFloor[char]);
-    const ten = parts.indexOf(10);
-    if (ten < 0) return parts.join('');
-    return String((parts[ten - 1] || 1) * 10 + (parts[ten + 1] || 0));
-  });
+const searchText = value => value.normalize('NFKC').toLowerCase();
+// 檔名中單獨的 B3 可能只是圖號，寫明 F 才當成樓層。
+function foldFloor(value, bareBasement = true) {
+  return value
+    .replace(/[零一二三四五六七八九十壹貳參肆伍陸柒捌玖拾兩]+(?=[層樓])/gu, chars => {
+      const parts = Array.from(chars, char => char === '兩' ? 2 : parsedFloor[char]);
+      const ten = parts.indexOf(10);
+      if (ten < 0) return parts.join('');
+      return String((parts[ten - 1] || 1) * 10 + (parts[ten + 1] || 0));
+    })
+    .replace(bareBasement ? /(?<![a-z0-9])b(\d+)(?:fl?)?(?![a-z0-9])/g : /(?<![a-z0-9])b(\d+)fl?(?![a-z0-9])/g, '地下$1層')
+    .replace(/(?<![a-z0-9])(\d+)fl?(?![a-z0-9])/g, '$1層')
+    .replace(/0*(\d+)[層樓]/g, '$1層');
 }
 
 export function searchDrawings(category, query) {
-  const value = foldFloor(query).trim(), words = value.split(/\s+/);
+  const value = searchText(query).trim();
   if (!value) return [];
+  const exactNumber = drawingNumber(value);
+  const words = value.split(/\s+/).map(word => {
+    const folded = foldFloor(word);
+    const parts = folded.split(/(\d+層)/);
+    const floor = parts.length > 1
+      ? new RegExp(parts.map((part, index) => index % 2 ? '(?<!\\d)' + part : RegExp.escape(part)).join(''))
+      : null;
+    return {word, floor, number: floor ? drawingNumber(word) : ''};
+  });
   return category.rows.flatMap(row => row.files.filter(file => {
-    if (file.number && drawingNumber(value) === drawingNumber(file.number)) return true;
-    const name = foldFloor(file.name), full = foldFloor(file.filename);
-    const basement = /^b(\d+)$/.exec(value);
-    return words.every(word => name.includes(word) || full.includes(word)) ||
-      Boolean(basement && new RegExp('地下0*' + basement[1] + '(?:層|樓)').test(name));
+    const number = file.number ? drawingNumber(file.number) : '';
+    if (number && exactNumber === number) return true;
+    const name = foldFloor(searchText(file.name)), full = searchText(file.filename);
+    const foldedFull = foldFloor(full, false);
+    return words.every(term => term.floor
+      ? term.floor.test(name) || term.floor.test(foldedFull) || Boolean(number && term.number === number)
+      : name.includes(term.word) || full.includes(term.word));
   }));
 }
 
