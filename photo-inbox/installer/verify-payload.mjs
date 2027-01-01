@@ -18,6 +18,7 @@ const prefix='app/photo-inbox/';
 const manifestName='payload-sha256.json';
 export const pdfiumPayloadFiles=Object.freeze(['package.json','LICENSE.md','THIRD_PARTY_NOTICES.md',
   'dist/index.cjs','dist/index.esm.js','dist/pdfium.wasm'].map(file=>'app/node_modules/@hyzyla/pdfium/'+file));
+export const richMenuPayloadFiles=Object.freeze(['rich-menu.png','rich-menu-drawing.png'].map(file=>prefix+'assets/'+file));
 const slash=name=>name.replaceAll('\\','/');
 const previouslyIncluded=name=>name.split('/').every(part=>!part.startsWith('verify')&&!omittedNames.has(part));
 export function includeProductFile(relative){

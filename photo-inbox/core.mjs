@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {drawingEntryData,drawingDisabledReply} from './rich-menu.mjs';
 import {mkdirSync, statSync, readdirSync, existsSync, readFileSync, copyFileSync, constants, writeFileSync, unlinkSync, renameSync, openSync,fsyncSync,closeSync,readSync,writeSync,truncateSync} from 'node:fs';
 import {open} from 'node:fs/promises';
 import path from 'node:path';
@@ -75,7 +76,7 @@ function textLine(received,senderName,text){
 }
 
 /** Local API only: never expose this object to the public webhook server. */
-export function createPhotoInbox({appData,destination,allowInvalidDestination=false,accountId='local',line,publisher,now=Date.now,renderer=renderWatermark,quotaBytes=GB,storageProbe,textAppendFault,assertReceipt}={}){
+export function createPhotoInbox({appData,destination,allowInvalidDestination=false,accountId='local',line,publisher,now=Date.now,renderer=renderWatermark,quotaBytes=GB,storageProbe,textAppendFault,assertReceipt,drawingEnabled=()=>false}={}){
  if(!appData||(!destination&&!allowInvalidDestination)||!line)throw Error('缺少本機資料目錄、目的地或 LINE adapter');
  if(appData.startsWith('\\\\')||!Number.isSafeInteger(quotaBytes)||quotaBytes>GB||quotaBytes<65536)throw Error('SQLite 必須位於本機資料目錄，暫存上限不得超過 1 GB');
  mkdirSync(appData,{recursive:true});const staging=path.join(appData,'staging');mkdirSync(staging,{recursive:true});
@@ -214,6 +215,8 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
      body={type:'join'};
     }else if(isGroup&&kind==='leave'){
      db.prepare("UPDATE inbox_groups SET joined=0,enabled=0 WHERE account=? AND id=?").run(accountId,source);status='ignored';
+    }else if(isUser&&kind==='postback'&&event.postback?.data===drawingEntryData&&!drawingEnabled()){
+     body={type:'postback',data:drawingEntryData};
     }else if(isUser&&getUser(source).state!=='approved'){
      status='rejected';reason='NOT_APPROVED';
     }else if(isGroup&&(!getGroup(source).joined||!getGroup(source).enabled)){
@@ -312,7 +315,12 @@ export function createPhotoInbox({appData,destination,allowInvalidDestination=fa
     if((page+1)*6<options.length)items.push({type:'action',action:{type:'postback',label:'更多',data:JSON.stringify({action:'list',page:page+1})}});
     const current=settings.resolveSnapshot(accountId,row.source);
     await reply(row,[{type:'text',text:`目前樣板：${current.template?.name||'沒有開放樣板'}\n模式：${current.mode.minutes} 分鐘／${current.mode.count??'不限'} 張\n${(current.template?.fields||[]).filter(f=>!['logo','sender'].includes(f.id)).map(f=>f.label+'：'+current.values[f.id]).join('\n')}`,quickReply:{items}}]);
-   }else if(body.data==='help')await reply(row,[{type:'text',text:'按拍傳照片啟動模式，再按開啟相機。收到時間不代表拍攝時間；模式中轉傳與相簿照片也會加印。圖片連結 24 小時失效。連線不保證 24 小時不中斷。'}]);
+   }else if(body.data===drawingEntryData)await reply(row,[{type:'text',text:drawingDisabledReply}]);
+   else if(body.data==='help'){
+    const help='按拍傳照片啟動模式，再按開啟相機。收到時間不代表拍攝時間；模式中轉傳與相簿照片也會加印。圖片連結 24 小時失效。連線不保證 24 小時不中斷。';
+    const drawingHelp=drawingEnabled()?'\n在 LINE 一對一按「查圖面」或輸入「查圖面」，即可查詢已開放的圖面。':'';
+    await reply(row,[{type:'text',text:help+drawingHelp}]);
+   }
    else await reply(row,[{type:'text',text:body.result||'設定失敗：不支援的選項。'}]);
    db.prepare("UPDATE inbox_events SET status='done' WHERE account=? AND id=?").run(accountId,row.id);return;
   }
