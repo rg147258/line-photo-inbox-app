@@ -3,9 +3,11 @@ import {Worker} from 'node:worker_threads';
 import {randomBytes} from 'node:crypto';
 import {createTemporaryLinks, PUBLIC_TTL} from './transport.mjs';
 import {openDrawingStore} from './drawing-store.mjs';
-import {localDrawingPath, prepareDrawingRoot, createDrawingSite, openDrawing, searchDrawings} from './drawing-catalog.mjs';
+import {drawingCountLabel, localDrawingPath, prepareDrawingRoot, createDrawingSite, openDrawing, searchDrawings} from './drawing-catalog.mjs';
 
 const inactivity = 10 * 60000;
+const previewLimit = 15000;
+const replyLimit = 60000;
 const cacheLimit = 500 * 1024 ** 2;
 const pageSize = 6;
 const entryWord = '查圖面';
@@ -56,7 +58,8 @@ export async function runDrawingWorker(job, args, timeout) {
 export function createDrawingQuery({core, appData, line, now, baseUrl, assertDrawingRoot = () => {},
   accepting = () => true, worker = runDrawingWorker}) {
   let store, catalog, config = {enabled: false, root: null};
-  let unavailable = false, scanTask, scanError = '', editing = false, closing = false, previewBusy = false;
+  let unavailable = false, scanTask, scanError = '', editing = false, closing = false;
+  let previewTail = Promise.resolve();
   try {
     store = openDrawingStore(appData);
     if (store) {
@@ -68,7 +71,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     store?.close();
     store = undefined;
   }
-  const flows = new Map(), queue = new Map(), links = new Map();
+  const flows = new Map(), queue = new Map(), links = new Map(), previewRequests = new Set();
   const temporary = createTemporaryLinks({now, baseUrl, route: 'drawings'});
   let previewBytes = 0, cleaned = 0;
   const activeCatalog = () => config.root && sameRoot(catalog?.root, config.root) ? catalog : null;
@@ -92,6 +95,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     for (const [user, flow] of flows) {
       if (flow.expires + PUBLIC_TTL <= time) flows.delete(user);
       else if (flow.expires <= time) flow.results = undefined;
+      if (flow.pending?.expires <= time || !permission(user)) flow.pending = undefined;
     }
     if (time >= cleaned) {
       store?.cleanup(time);
@@ -197,10 +201,23 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
   }
   function setGrants(user, ids) {
     const sites = validateGrants(user, ids);
+    const removed = grants(user).some(grant => !ids.includes(grant.site));
     store.grant(user, sites);
+    if (removed) clearRevokedRequests(user, ids);
   }
   function resetGrants(user) {
     store?.grant(user, []);
+    clearRevokedRequests(user, []);
+  }
+  function clearRevokedRequests(user, ids) {
+    const flow = flows.get(user);
+    if (flow) {
+      flow.pending = undefined;
+      flow.grantRevision++;
+    }
+    for (const request of previewRequests) {
+      if (request.user === user && !ids.includes(request.site)) request.finish({revoked: true});
+    }
   }
 
   function issue(user, site, resource) {
@@ -273,8 +290,9 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     flow.site = site.id;
     flow.category = undefined;
     flow.results = undefined;
+    flow.pending = undefined;
     const items = site.categories.slice(page * pageSize, (page + 1) * pageSize).map(type => ({
-      title: type.name, icon: '📐', detail: type.numberCount + ' 個圖號\n最近更新 ' + type.updated,
+      title: type.name, icon: '📐', detail: drawingCountLabel(type, '\n') + '\n最近更新 ' + type.updated,
       button: ['看索引表', 'type', type.id]
     }));
     return items.length ? [carousel(flow, site.name + '｜選擇圖類', items, [...navigation(site.categories.length, page, 'types'), change, end])] :
@@ -299,56 +317,82 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
       '直接打圖號或圖名，例如 S202。', flow, [...buttons, ['重選圖類', 'types'], change, end])];
   }
   function matches(flow, page) {
-    const {items, key} = flow.results;
+    const {items, key, showType} = flow.results;
     page = pages(items.length, page);
     const itemsOnPage = items.slice(page * pageSize, (page + 1) * pageSize), buttons = [], lines = [];
-    for (const [i, file] of itemsOnPage.entries()) {
+    for (const [i, {type, file}] of itemsOnPage.entries()) {
       const ordinal = page * pageSize + i + 1;
-      lines.push(ordinal + '. ' + file.filename);
+      lines.push(ordinal + '. ' + (showType ? '【' + type.name + '】' : '') + file.filename);
       buttons.push([String(ordinal), 'pick', key + '-' + (ordinal - 1)]);
     }
     return [text('找到 ' + items.length + ' 筆，請選編號。\n' + lines.join('\n'), flow,
       [...buttons, ...navigation(items.length, page, 'results', key + '-'), ['重選圖類', 'types'], change, end])];
   }
-  async function result(user, flow, site, type, file) {
+  function queuePreview(user, site, root, file, elapsed, authorized) {
+    const remaining = () => previewLimit - elapsed();
+    if (remaining() <= 0) return {};
+    return new Promise(resolve => {
+      let finished = false;
+      const request = {user, site, finish(value = {}) {
+        finished = true;
+        clearTimeout(timer);
+        previewRequests.delete(request);
+        resolve(value);
+      }};
+      const timer = setTimeout(() => request.finish(), Math.ceil(remaining()));
+      previewRequests.add(request);
+      // A reply may time out while waiting, but the worker holds its slot until it exits.
+      previewTail = previewTail.then(async () => {
+        if (finished) return;
+        if (!authorized()) return request.finish({revoked: true});
+        const budget = remaining();
+        if (budget <= 0) return request.finish();
+        const {result: preview} = await worker('preview', {root, file, preferred: installedFont(),
+          name: core.getUser(user).name, timestamp: fullTime(now())}, Math.ceil(budget));
+        if (!finished) request.finish({preview: remaining() > 0 ? preview : undefined});
+      }).catch(() => request.finish());
+    });
+  }
+  async function result(user, flow, site, type, file, elapsed) {
     const root = config.root;
+    const currentCatalog = catalog;
+    const authorized = () => catalog === currentCatalog && sameRoot(root, config.root) && canOpen(user, site.id);
+    const inaccessible = () => [text(permission(user) ? denied : approvedOnly)];
+    if (!authorized()) return inaccessible();
     try {
       const opened = await openDrawing(root, file);
       await opened.handle.close();
     } catch {
       return [text(missing, flow, [['重選圖類', 'types'], change, end])];
     }
-    if (!canOpen(user, site.id)) return [text(permission(user) ? denied : approvedOnly)];
+    if (!authorized()) return inaccessible();
+    const channelUnavailable = () => [text('臨時連結通道尚未就緒，請稍後再試。', flow, [['重選圖類', 'types'], change, end])];
+    try { temporary.base(); }
+    catch { return channelUnavailable(); }
+    const {preview, revoked} = await queuePreview(user, site.id, root, file, elapsed, authorized);
+    if (revoked || !authorized()) return inaccessible();
+    try {
+      const opened = await openDrawing(root, file);
+      await opened.handle.close();
+    } catch {
+      return [text(missing, flow, [['重選圖類', 'types'], change, end])];
+    }
+    if (!authorized()) return inaccessible();
+    if (elapsed() >= replyLimit) return [];
     let pdf;
     try {
       pdf = issue(user, site.id, {root, file});
     } catch {
-      return [text('臨時連結通道尚未就緒，請稍後再試。', flow, [['重選圖類', 'types'], change, end])];
+      return channelUnavailable();
     }
-    let image, pagesHint = '';
-    if (!previewBusy) {
-      previewBusy = true;
-      try {
-        const {result: preview} = await worker('preview', {root, file, preferred: installedFont(),
-          name: core.getUser(user).name, timestamp: fullTime(now())}, 15000);
-        if (!canOpen(user, site.id) || !links.has(pdf.token)) return [text(permission(user) ? denied : approvedOnly)];
-        const opened = await openDrawing(root, file);
-        await opened.handle.close();
-        cleanup();
-        if (preview?.pages > 1) pagesHint = '\n共 ' + preview.pages + ' 頁，請開 PDF。';
-        if (preview && previewBytes + (store?.cacheBytes() ?? 0) + preview.original.length + preview.preview.length <= cacheLimit) {
-          image = imageMessage(user, site.id, {bytes: preview.original}, {bytes: preview.preview});
-        }
-      } catch { /* The download link remains useful if PDFium or an installed font is unavailable. */ }
-      finally { previewBusy = false; }
-    }
-    if (!canOpen(user, site.id) || !links.has(pdf.token)) return [text(permission(user) ? denied : approvedOnly)];
+    let image;
+    const pagesHint = preview?.pages > 1 ? '\n共 ' + preview.pages + ' 頁，請開 PDF。' : '';
     try {
-      const opened = await openDrawing(root, file);
-      await opened.handle.close();
-    } catch {
-      return [text(missing, flow, [['重選圖類', 'types'], change, end])];
-    }
+      cleanup();
+      if (preview && previewBytes + (store?.cacheBytes() ?? 0) + preview.original.length + preview.preview.length <= cacheLimit) {
+        image = imageMessage(user, site.id, {bytes: preview.original}, {bytes: preview.preview});
+      }
+    } catch { /* The download link remains useful if the preview cannot be issued. */ }
     const source = path.dirname(file.relative).split(path.sep).join('／');
     const sourceLabel = source.length > 1200 ? source.slice(0, 450) + '…' + source.slice(-700) : source;
     const details = [
@@ -360,22 +404,55 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     return [...(image ? [image] : []), text(details, flow, [['重選圖類', 'types'], change, end])];
   }
 
-  async function handle(user, flow, action, arg, query) {
+  function search(user, flow, site, types, query, elapsed) {
+    const items = types.flatMap(type => searchDrawings(type, query).map(file => ({type, file})));
+    flow.results = undefined;
+    if (!items.length) return [text('沒找到，請換關鍵字或重選圖類。', flow, [['重選圖類', 'types'], change, end])];
+    if (items.length === 1) return result(user, flow, site, items[0].type, items[0].file, elapsed);
+    flow.results = {key: compactId(), items, catalog, showType: items.some(item => item.type !== items[0].type)};
+    return matches(flow, 0);
+  }
+
+  async function handle(user, flow, action, arg, query, elapsed, received, grantRevision) {
     if (!config.enabled || !accepting()) return [text(failed)];
-    if (!permission(user)) return [text(approvedOnly)];
+    if (!permission(user)) {
+      if (flow) flow.pending = undefined;
+      return [text(approvedOnly)];
+    }
     const sites = allowedSites(user);
-    if (!sites.length) return [text(noSites)];
+    if (!sites.length) {
+      if (flow) flow.pending = undefined;
+      return [text(noSites)];
+    }
     if (!flow || (!flow.ending && flows.get(user) !== flow)) return [text(restart)];
     if (action === 'end') {
       return [text('查圖已在 ' + localTime(now()) + ' 結束。' + restart)];
     }
     if (action === 'start') return sites.length === 1 ? typeCards(flow, sites[0]) : siteCards(flow, sites);
-    if (action === 'sites') return siteCards(flow, sites, Number(arg));
+    if (action === 'sites') {
+      if (arg === undefined) flow.pending = undefined; // 換案場 does not have a page number.
+      return siteCards(flow, sites, Number(arg));
+    }
     if (action === 'site') {
       const selected = sites.find(site => site.id === arg);
-      return selected ? typeCards(flow, selected) : [text(denied, flow, [change, end])];
+      if (!selected) return [text(denied, flow, [change, end])];
+      const pending = flow.pending;
+      if (!pending || now() >= pending.expires) return typeCards(flow, selected);
+      flow.pending = undefined;
+      flow.site = selected.id;
+      return search(user, flow, selected, selected.categories, pending.query, elapsed);
     }
-    const site = sites.find(site => site.id === flow.site);
+    let site = sites.find(site => site.id === flow.site);
+    if (action === 'query' && !flow.site) {
+      if (sites.length > 1) {
+        if (grantRevision === flow.grantRevision && query && now() < received + inactivity) {
+          flow.pending = {query, expires: received + inactivity};
+        }
+        return siteCards(flow, sites);
+      }
+      site = sites[0];
+      flow.site = site.id;
+    }
     if (!site) return [text(flow.site ? denied : '請先選擇案場。', flow, [change, end])];
     if (action === 'types') return typeCards(flow, site, Number(arg));
     if (action === 'type') {
@@ -384,16 +461,11 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     }
     const type = site.categories.find(type => type.id === flow.category);
     const shortcuts = [['重選圖類', 'types'], change, end];
-    if (!type) return [text('請先選擇圖類，再打圖號或圖名。', flow, shortcuts)];
-    if (action === 'index') return indexMessages(user, flow, site, type, Number(arg));
     if (action === 'query') {
-      const items = searchDrawings(type, query);
-      flow.results = undefined;
-      if (!items.length) return [text('沒找到，請換關鍵字或重選圖類。', flow, shortcuts)];
-      if (items.length === 1) return result(user, flow, site, type, items[0]);
-      flow.results = {key: compactId(), items, catalog};
-      return matches(flow, 0);
+      if (flow.category && !type) return [text('圖類已更新，請重選圖類。', flow, shortcuts)];
+      return search(user, flow, site, type ? [type] : site.categories, query, elapsed);
     }
+    if (action === 'index' && type) return indexMessages(user, flow, site, type, Number(arg));
     if (!['pick', 'results'].includes(action)) return [text(restart)];
     const anchor = /^(.*)-(\d+)$/.exec(arg || '');
     const matchesNow = flow.results;
@@ -402,27 +474,30 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     }
     const position = Number(anchor[2]);
     if (action === 'results') return matches(flow, position);
-    const file = matchesNow.items[position];
-    return file ? result(user, flow, site, type, file) : [text('請選擇清單中的編號。', flow, shortcuts)];
+    const item = matchesNow.items[position];
+    return item ? result(user, flow, site, item.type, item.file, elapsed) : [text('請選擇清單中的編號。', flow, shortcuts)];
   }
 
   function enqueue(event, user, flow, action, arg, query, received) {
     if (!event.replyToken || closing) return;
+    const enqueued = performance.now();
+    const elapsed = () => Math.max(now() - received, performance.now() - enqueued);
+    const grantRevision = flow?.grantRevision;
     const task = (queue.get(user) ?? Promise.resolve()).then(async () => {
-      if (now() - received >= 60000 || !accepting()) return;
+      if (elapsed() >= replyLimit || !accepting()) return;
       let messages;
       try {
         messages = action === 'expired' ? [text('查圖已在 ' + localTime(arg) + ' 結束，請再輸入「查圖面」。')] :
-          await handle(user, flow, action, arg, query);
+          await handle(user, flow, action, arg, query, elapsed, received, grantRevision);
       } catch {
         messages = [text(failed)];
       }
-      if (!accepting() || now() - received >= 60000) return;
+      if (!accepting() || elapsed() >= replyLimit) return;
       if (action !== 'expired' && !config.enabled) messages = [text(failed)];
       else if (action !== 'expired' && !permission(user)) messages = [text(approvedOnly)];
       else if (action !== 'expired' && !allowedSites(user).length) messages = [text(noSites)];
       else if (action !== 'end' && flow?.site && !canOpen(user, flow.site)) messages = [text(denied)];
-      await line.reply(event.replyToken, messages);
+      if (messages.length) await line.reply(event.replyToken, messages);
     }).catch(() => {}).finally(() => {
       if (queue.get(user) === task) queue.delete(user);
     });
@@ -454,11 +529,13 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
         const received = now();
         if (query !== null && current && received >= current.expires) {
           receipts.push(event);
+          current.pending = undefined;
           flows.delete(user);
           expired.push({event, user, current, received});
           continue;
         }
         if (button && current && received >= current.expires) {
+          current.pending = undefined;
           store.mark(id, received + PUBLIC_TTL * 7);
           enqueue(event, user, undefined, 'stale', undefined, null, received);
           continue;
@@ -471,13 +548,16 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
             core.setUser(user, {state: 'pending'});
             void core.refreshName(user);
           }
-          flow = allowedSites(user).length ? {id: compactId(), expires: received + inactivity} : undefined;
+          if (current) current.pending = undefined;
+          flow = allowedSites(user).length ? {id: compactId(), expires: received + inactivity, grantRevision: 0} : undefined;
           if (flow) flows.set(user, flow);
+          else flows.delete(user);
         }
         const validButton = button?.[1] === flow?.id;
         if (flow && (start || !button || validButton)) flow.expires = received + inactivity;
         if (validButton && button?.[2] === 'end') {
           // Classify further text as receipts immediately, including inside the same batch.
+          flow.pending = undefined;
           flow.ending = true;
           flows.delete(user);
           enqueue(event, user, flow, 'end', undefined, null, received);
@@ -504,6 +584,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
     async close() {
       closing = true;
       await Promise.all([scanTask, ...queue.values()]);
+      await previewTail;
       clearLinks();
       store?.close();
     }};

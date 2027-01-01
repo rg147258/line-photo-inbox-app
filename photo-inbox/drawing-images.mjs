@@ -1,6 +1,6 @@
 import {createCanvas, ImageData} from '@napi-rs/canvas';
 import {installedChineseFonts, watermarkFont} from './watermark-font.mjs';
-import {openDrawing} from './drawing-catalog.mjs';
+import {drawingCountLabel, openDrawing} from './drawing-catalog.mjs';
 
 export const originalImageLimit = 10 * 1024 ** 2;
 export const previewImageLimit = 1024 ** 2;
@@ -10,21 +10,28 @@ const maxPdfPreviewBytes = 128 * 1024 ** 2;
 
 async function fontFor(preferred, content) {
   if (preferred) {
-    try { return (await watermarkFont(preferred, false, content)).rendererFamily; }
+    try { return {...await watermarkFont(preferred, false, content), family: preferred}; }
     catch { /* Look for another installed face with coverage. */ }
   }
   for (const family of await installedChineseFonts()) {
     if (family === preferred) continue;
-    try { return (await watermarkFont(family, false, content)).rendererFamily; }
+    try { return {...await watermarkFont(family, false, content), family}; }
     catch { /* Try another installed face that covers these characters. */ }
   }
   throw Error('圖面索引需要可顯示圖名的已安裝字型');
 }
 
-function fit(ctx, family, value, maxWidth, size, minimum = size) {
+async function indexBoldFont(family, content) {
+  try {
+    const face = await watermarkFont(family, true, content);
+    if (face.isBold || face.font.variationAxes?.wght?.max >= 700) return face.rendererFamily;
+  } catch { /* Use the verified regular face if bold cannot be loaded or lacks glyphs. */ }
+}
+
+function fit(ctx, family, value, maxWidth, size, minimum = size, bold = false) {
   let fontSize = size;
   for (; fontSize >= minimum; fontSize--) {
-    ctx.font = fontSize + 'px "' + family + '"';
+    ctx.font = (bold ? 'bold ' : '') + fontSize + 'px "' + family + '"';
     if (ctx.measureText(value).width <= maxWidth) return value;
   }
   const chars = Array.from(value);
@@ -59,10 +66,12 @@ function resized(image, longEdge) {
   return canvas;
 }
 
-async function indexImage({title, rows, numberCount, updated, page, pages, preferred}) {
+async function indexImage({title, rows, count, updated, page, pages, preferred}) {
   const legend = '橘點＝近 30 天有新圖　×2＝同日同圖號有 2 個檔　請打圖號或圖名';
-  const subtitle = '第 ' + page + '／' + pages + ' 張　共 ' + numberCount + ' 個圖號　最近更新 ' + updated;
-  const family = await fontFor(preferred, title + subtitle + legend + '未辨識—…' + rows.map(row => row.number + row.name).join(''));
+  const subtitle = '第 ' + page + '／' + pages + ' 張　' + count + '　最近更新 ' + updated;
+  const headings = title + '未辨識…' + rows.map(row => row.number + row.name).join('');
+  const face = await fontFor(preferred, headings + subtitle + legend);
+  const family = face.rendererFamily, boldFamily = await indexBoldFont(face.family, headings);
   const height = Math.ceil(rows.length / 2), yStart = 176, rowHeight = 58;
   const canvas = createCanvas(1440, yStart + height * rowHeight + 104);
   const ctx = canvas.getContext('2d');
@@ -79,7 +88,7 @@ async function indexImage({title, rows, numberCount, updated, page, pages, prefe
   ctx.restore();
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(fit(ctx, family, title, 1320, 57, 38), 49, 65);
+  ctx.fillText(fit(ctx, boldFamily ?? family, title, 1320, 57, 38, Boolean(boldFamily)), 49, 65);
   ctx.fillText(fit(ctx, family, subtitle, 1320, 30), 49, 122);
   ctx.fillStyle = '#c9d9e9';
   ctx.fillRect(719, yStart, 2, height * rowHeight);
@@ -98,14 +107,14 @@ async function indexImage({title, rows, numberCount, updated, page, pages, prefe
       ctx.fill();
     }
     ctx.fillStyle = '#123f6b';
-    const number = fit(ctx, family, row.number || '未辨識', 270, 34, 22);
+    const number = fit(ctx, boldFamily ?? family, row.number || '未辨識', 270, 34, 22, Boolean(boldFamily));
     ctx.fillText(number, x + 32, middle);
     const offset = Math.max(157, ctx.measureText(number).width + 48);
     const tail = row.files.length > 1 ? ' ×' + row.files.length : '';
     ctx.font = '28px "' + family + '"';
     const tailWidth = ctx.measureText(tail).width;
     ctx.fillStyle = '#1e2d3c';
-    const name = fit(ctx, family, row.name, 653 - offset - tailWidth, 33, 22);
+    const name = fit(ctx, boldFamily ?? family, row.name, 653 - offset - tailWidth, 33, 22, Boolean(boldFamily));
     ctx.fillText(name, x + offset, middle);
     const nameWidth = ctx.measureText(name).width;
     ctx.fillStyle = '#9b4800';
@@ -123,10 +132,11 @@ export async function buildDrawingIndexes(catalog, preferred) {
   for (const site of catalog.sites) {
     for (const type of site.categories) {
       type.pages = Math.ceil(type.rows.length / 60);
+      const count = drawingCountLabel(type, '　');
       for (let page = 0; page < type.pages; page++) {
         const image = await indexImage({
           title: site.name + '｜' + type.name + ' 索引表', rows: type.rows.slice(page * 60, page * 60 + 60),
-          numberCount: type.numberCount, updated: type.updated, page: page + 1, pages: type.pages, preferred
+          count, updated: type.updated, page: page + 1, pages: type.pages, preferred
         });
         total += image.original.length + image.preview.length;
         if (total > indexLimit) throw Error('圖面索引圖片超過暫存上限');
@@ -201,7 +211,7 @@ export async function renderDrawingPreview({root, file, name, timestamp, preferr
       ctx.restore();
     }
     const stamp = name + '｜' + timestamp;
-    const family = await fontFor(preferred, stamp + '…');
+    const {rendererFamily: family} = await fontFor(preferred, stamp + '…');
     const size = Math.max(12, Math.min(42, Math.floor(canvas.height / 40)));
     ctx.textAlign = 'right';
     ctx.textBaseline = 'bottom';

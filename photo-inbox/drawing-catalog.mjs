@@ -128,6 +128,12 @@ export async function openDrawing(root, file) {
   }
 }
 
+export function drawingCountLabel(type, separator) {
+  const unidentified = type.rows.length - type.numberCount;
+  if (!type.numberCount && unidentified) return unidentified + ' 個檔案，未辨識圖號';
+  return type.numberCount + ' 個圖號' + (unidentified ? separator + '另有 ' + unidentified + ' 個未辨識圖號' : '');
+}
+
 export async function scanDrawingCatalog(root, now) {
   const catalog = {root, scannedAt: now, sites: [], skipped: 0, unidentified: [], misplaced: []};
   if (await directory(root.folder) !== root.key) throw Error('圖說資料夾已變更');

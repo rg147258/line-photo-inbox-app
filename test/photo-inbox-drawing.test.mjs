@@ -5,11 +5,13 @@ import {mkdir, mkdtemp, readFile, readdir, rename, stat, symlink, writeFile} fro
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {createPhotoService} from '../photo-inbox/service.mjs';
 import {createController} from '../photo-inbox/desktop/controller.mjs';
 import {drawingDate, openDrawing, prepareDrawingRoot, scanDrawingCatalog, searchDrawings} from '../photo-inbox/drawing-catalog.mjs';
 import {runDrawingWorker} from '../photo-inbox/drawing-query.mjs';
+import {watermarkFont} from '../photo-inbox/watermark-font.mjs';
 import {syntheticDrawing} from './fixtures/synthetic-drawing.mjs';
 
 const secret = 'synthetic-drawing-webhook-secret', accountId = 'synthetic-official-account';
@@ -24,8 +26,18 @@ const pause = () => new Promise(resolve => setImmediate(resolve));
 const content = messages => messages.map(message => message.text || message.altText || '').join('\n');
 const quick = (messages, label) => messages.at(-1).quickReply.items.find(item => item.action.label === label).action.data;
 const card = (messages, title) => messages[0].contents.contents.find(item => item.body.contents[1].text === title).footer.contents[0].action.data;
+const cardDetail = (messages, title) => messages[0].contents.contents.find(item => item.body.contents[1].text === title).body.contents[2].text;
 const pdfUrl = messages => /PDF：([^ \r\n]+)/.exec(content(messages))?.[1];
 const direct = (userId = alice) => ({type: 'user', userId});
+
+async function waitFor(condition, timeout = 5000) {
+  const deadline = performance.now() + timeout;
+  do {
+    if (condition()) return;
+    await delay(15);
+  } while (performance.now() < deadline);
+  assert.fail('等不到預期的轉圖或回覆');
+}
 
 async function fixture(t, {worker, download, make = createPhotoService} = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'lpi-draw-'));
@@ -171,6 +183,111 @@ test('§8-05 建築與建照同號分別取新舊，搜尋只留在選定圖類'
     ['建照平面', '建築平面'].sort());
 });
 
+test('第 2 輪 1：未選圖類時搜尋全案場，跨圖類清單可翻頁及選圖', async t => {
+  const f = await fixture(t);
+  await f.setup(true);
+  for (let i = 1; i <= 6; i++) await f.file([first, category, '20261224', 'S202 結構平面' + i + '.pdf']);
+  await f.file([first, '建照圖', '20261230', 'S202 建照平面.pdf'], pdfB);
+  await f.file([second, category, 'S202 乙案限定.pdf']);
+  await f.scan();
+  await f.grant(alice, first, second);
+  const sites = await f.send('text', '查圖面');
+  const types = await f.send('postback', card(sites, first));
+  const found = await f.send('text', 'S202');
+  assert.match(content(found), /找到 7 筆/);
+  assert.match(content(found), /【建照圖】S202 建照平面\.pdf/);
+  assert.match(content(found), /【結構圖】S202 結構平面/);
+  assert.doesNotMatch(content(found), /乙案限定/);
+  const next = await f.send('postback', quick(found, '更多'));
+  assert.match(content(next), /【結構圖】/);
+  assert.equal(content(await f.send('postback', quick(next, '上一頁'))), content(found));
+  const picked = await f.send('postback', quick(found, '1'));
+  assert.match(content(picked), /雲杉示範工地｜建照圖/);
+  assert.deepEqual(Buffer.from(await (await f.request(pdfUrl(picked))).arrayBuffer()), pdfB);
+  await f.send('postback', card(types, category));
+  const withinType = await f.send('text', 'S202');
+  assert.match(content(withinType), /找到 6 筆/);
+  assert.doesNotMatch(content(withinType), /建照|【結構圖】/);
+});
+
+test('第 2 輪 1：待查文字跨案場卡翻頁後接續查詢，僅使用一次', async t => {
+  const f = await fixture(t);
+  await f.setup();
+  const lastSite = 'Z 銀杏示範工地';
+  const others = Array.from({length: 6}, (_, i) => 'A 示範案場 ' + i);
+  await f.controller.invoke('drawing.add', {name: lastSite});
+  for (const site of others) await f.controller.invoke('drawing.add', {name: site});
+  await f.file([lastSite, '建照圖', 'S202 銀杏限定.pdf'], pdfB);
+  await f.scan();
+  await f.grant(alice, lastSite, ...others);
+  await f.send('text', '查圖面');
+  const cards = await f.send('text', 'S202');
+  assert.equal(content(cards), '選擇案場');
+  assert.equal(cards[0].contents.contents.length, 6);
+  const next = await f.send('postback', quick(cards, '更多'));
+  const found = await f.send('postback', card(next, lastSite));
+  assert.match(content(found), /銀杏示範工地｜建照圖/);
+  assert.deepEqual(Buffer.from(await (await f.request(pdfUrl(found))).arrayBuffer()), pdfB);
+  const selected = await f.send('postback', card(next, lastSite));
+  assert.equal(content(selected), lastSite + '｜選擇圖類');
+  await f.send('postback', quick(selected, '換案場'));
+  const pending = await f.send('text', 'S202');
+  f.time(9 * 60000);
+  const refreshed = await f.send('postback', quick(pending, '更多'));
+  f.time(60000);
+  assert.equal(content(await f.send('postback', card(refreshed, lastSite))), lastSite + '｜選擇圖類');
+});
+
+test('第 2 輪 1 反例：撤權並重授權後，舊的待查文字仍已清除', async t => {
+  const f = await fixture(t);
+  await f.setup(true);
+  await f.file([second, category, 'S202 銀杏限定.pdf']);
+  await f.scan();
+  await f.grant(alice, first, second);
+  await f.send('text', '查圖面');
+  const cards = await f.send('text', 'S202');
+  await f.grant(alice, first);
+  const denied = await f.send('postback', card(cards, second));
+  assert.match(content(denied), /無法查詢這個案場/);
+  assert.ok(!pdfUrl(denied) && !JSON.stringify(denied).includes('銀杏限定'));
+  await f.grant(alice, first, second);
+  const restored = await f.send('postback', card(cards, second));
+  assert.equal(content(restored), second + '｜選擇圖類');
+  assert.ok(!pdfUrl(restored));
+});
+
+test('第 2 輪 1：換案場、結束、重新開始與待查文字到期都會清除', async t => {
+  const f = await fixture(t);
+  await f.setup(true);
+  await f.file([first, category, 'S202 雲杉限定.pdf']);
+  await f.scan();
+  await f.grant(alice, first, second);
+  async function remember() {
+    const sites = await f.send('text', '查圖面');
+    const types = await f.send('postback', card(sites, first));
+    const change = quick(types, '換案場');
+    await f.send('postback', change);
+    return {change, cards: await f.send('text', 'S202')};
+  }
+  const remembered = await remember();
+  const changed = await f.send('postback', remembered.change);
+  assert.equal(content(await f.send('postback', card(changed, first))), first + '｜選擇圖類');
+  const restarted = await remember();
+  const newCards = await f.send('text', '查圖面');
+  assert.match(content(await f.send('postback', card(restarted.cards, first))), /重新開始/);
+  assert.equal(content(await f.send('postback', card(newCards, first))), first + '｜選擇圖類');
+  const ended = await remember();
+  await f.send('postback', quick(ended.cards, '結束查圖'));
+  assert.match(content(await f.send('postback', card(ended.cards, first))), /重新開始/);
+  const expired = await remember();
+  f.time(10 * 60000);
+  assert.match(content(await f.send('postback', card(expired.cards, first))), /重新開始/);
+  const after = await f.send('text', '逾時後正常收件');
+  assert.match(content(after), /查圖已在/);
+  await f.service.core.drain();
+  assert.equal(f.service.core.records().filter(row => row.kind === 'text' && row.status === 'saved').length, 1);
+});
+
 test('§8-09 50 張收件未完成時 webhook 仍能查圖，失敗轉圖仍回 PDF', async t => {
   let release, started;
   const firstDownload = new Promise(resolve => { started = resolve; });
@@ -223,6 +340,161 @@ test('§8-10 未核准與查圖途中停用，含轉圖中途停用與舊索引�
   assert.equal((await f.request(index[0].originalContentUrl)).status, 404);
   assert.equal(content(await f.send('text', '查圖面')), '尚未開通，請找管理者');
   assert.equal(f.service.core.records().some(row => row.id === query.webhookEventId), false);
+});
+
+test('第 2 輪 2：兩人的預覽逐張轉圖，第二人等到自己的預覽和 PDF', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const renders = [];
+  let active = 0, peak = 0;
+  const f = await fixture(t, {worker: async (job, args, timeout) => {
+    if (job !== 'preview') return runDrawingWorker(job, args, timeout);
+    renders.push(args.name);
+    peak = Math.max(peak, ++active);
+    try {
+      if (renders.length === 1) await gate;
+      return await runDrawingWorker(job, args, timeout);
+    } finally { active--; }
+  }});
+  await f.setup();
+  await f.file([first, category, 'S202 自製平面.pdf']);
+  await f.scan();
+  for (const user of [alice, bob]) {
+    await f.grant(user, first);
+    await f.index(user);
+  }
+  const firstQuery = f.event('text', 'S202');
+  const secondQuery = f.event('text', 'S202', direct(bob));
+  try {
+    await f.post(firstQuery);
+    await waitFor(() => renders.length === 1);
+    await f.post(secondQuery);
+    await delay(100);
+    assert.deepEqual(renders, ['虛構測試甲']);
+    assert.equal(f.replies.has(secondQuery.replyToken), false);
+  } finally { release(); }
+  await f.service.drawings.waitForIdle();
+  assert.equal(peak, 1);
+  assert.deepEqual(renders, ['虛構測試甲', '虛構測試乙']);
+  for (const query of [firstQuery, secondQuery]) {
+    const messages = f.replies.get(query.replyToken);
+    assert.equal(messages[0].type, 'image');
+    assert.equal((await f.request(messages[0].previewImageUrl)).status, 200);
+    assert.equal((await f.request(pdfUrl(messages))).status, 200);
+  }
+});
+
+test('第 2 輪 2 反例：排隊中停用或撤權，無轉圖、預覽、連結', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const renders = [];
+  const f = await fixture(t, {worker: async (job, args, timeout) => {
+    if (job !== 'preview') return runDrawingWorker(job, args, timeout);
+    renders.push(args.name);
+    await gate;
+    return {result: null};
+  }});
+  await f.setup();
+  await f.file([first, category, 'S202 自製平面.pdf']);
+  await f.scan();
+  for (const user of [alice, bob, editor]) {
+    await f.grant(user, first);
+    await f.send('text', '查圖面', user);
+  }
+  const stopped = f.event('text', 'S202', direct(bob)), revoked = f.event('text', 'S202', direct(editor));
+  try {
+    await f.post(f.event('text', 'S202'));
+    await waitFor(() => renders.length === 1);
+    await f.post(stopped, revoked);
+    await delay(100);
+    assert.ok(!f.replies.has(stopped.replyToken) && !f.replies.has(revoked.replyToken));
+    await f.controller.invoke('user.save', {id: bob, name: '虛構測試乙', nameMode: 'custom', state: 'disabled'});
+    await f.grant(editor);
+    await waitFor(() => f.replies.has(stopped.replyToken) && f.replies.has(revoked.replyToken));
+    assert.equal(content(f.replies.get(stopped.replyToken)), '尚未開通，請找管理者');
+    assert.equal(content(f.replies.get(revoked.replyToken)), '請管理者設定案場');
+    await f.grant(editor, first);
+  } finally { release(); }
+  await f.service.drawings.waitForIdle();
+  assert.deepEqual(renders, ['虛構測試甲']);
+  for (const query of [stopped, revoked]) {
+    const messages = f.replies.get(query.replyToken);
+    assert.ok(!pdfUrl(messages) && messages.every(message => message.type === 'text'));
+  }
+});
+
+test('第 2 輪 2：等待與轉圖共用 15 秒預算，過期的 LINE 回覆憑證不使用', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const budgets = [];
+  const preview = {original: image, preview: image, pages: 1};
+  const f = await fixture(t, {worker: async (job, args, timeout) => {
+    if (job !== 'preview') return runDrawingWorker(job, args, timeout);
+    budgets.push(timeout);
+    if (budgets.length === 1) await gate;
+    if (budgets.length === 2) f.time(7500);
+    if (budgets.length === 3) f.time(60000);
+    return {result: preview};
+  }});
+  await f.setup();
+  await f.file([first, category, 'S202 自製平面.pdf']);
+  await f.scan();
+  for (const user of [alice, bob]) {
+    await f.grant(user, first);
+    await f.send('text', '查圖面', user);
+  }
+  const under = f.event('text', 'S202'), over = f.event('text', 'S202', direct(bob));
+  try {
+    await f.post(under);
+    await waitFor(() => budgets.length === 1);
+    await f.post(over);
+    f.time(8000);
+  } finally { release(); }
+  await f.service.drawings.waitForIdle();
+  assert.equal(f.replies.get(under.replyToken)[0].type, 'image');
+  assert.ok(budgets[1] > 0 && budgets[1] <= 7000);
+  const fallback = f.replies.get(over.replyToken);
+  assert.equal(fallback.length, 1);
+  assert.match(content(fallback), /預覽未能提供/);
+  assert.equal((await f.request(pdfUrl(fallback))).status, 200);
+  const old = f.event('text', 'S202');
+  await f.post(old);
+  await f.service.drawings.waitForIdle();
+  assert.equal(budgets.length, 3);
+  assert.equal(f.replies.has(old.replyToken), false);
+});
+
+test('第 2 輪 2：排隊等滿 15 秒先回 PDF，前一張結束後不補轉逾時項目', {timeout: 25000}, async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const renders = [];
+  const f = await fixture(t, {worker: async (job, args, timeout) => {
+    if (job !== 'preview') return runDrawingWorker(job, args, timeout);
+    renders.push(args.name);
+    await gate;
+    return {result: null};
+  }});
+  await f.setup();
+  await f.file([first, category, 'S202 自製平面.pdf']);
+  await f.scan();
+  for (const user of [alice, bob]) {
+    await f.grant(user, first);
+    await f.send('text', '查圖面', user);
+  }
+  const waiting = f.event('text', 'S202', direct(bob));
+  try {
+    await f.post(f.event('text', 'S202'));
+    await waitFor(() => renders.length === 1);
+    const start = performance.now();
+    await f.post(waiting);
+    await waitFor(() => f.replies.has(waiting.replyToken), 18000);
+    assert.ok(performance.now() - start >= 14900);
+    const messages = f.replies.get(waiting.replyToken);
+    assert.equal(messages.length, 1);
+    assert.equal((await f.request(pdfUrl(messages))).status, 200);
+  } finally { release(); }
+  await f.service.drawings.waitForIdle();
+  assert.deepEqual(renders, ['虛構測試甲']);
 });
 
 test('§8-11 原檔逐位元一致，過期、改碼、路徑變更與捷徑皆拒絕', async t => {
@@ -317,6 +589,8 @@ test('§8-16 從 webhook 開始，略過單案場、回正確索引與雙尺寸 
   const f = await fixture(t);
   await f.setup();
   await f.file([first, category, '2026-12-24', 'S202 地下四層.pdf']);
+  await f.file([first, category, '2026-12-30', 'S305 屋頂版配筋平面.pdf']);
+  await f.file([first, category, '2026-11-01', '東側樓梯剖面補充圖.pdf']);
   await f.scan();
   await f.grant(alice, first);
   const index = await f.index();
@@ -337,6 +611,97 @@ test('§8-16 從 webhook 開始，略過單案場、回正確索引與雙尺寸 
   if (process.env.DRAWING_EVIDENCE_DIR) {
     await writeFile(path.join(process.env.DRAWING_EVIDENCE_DIR, 'drawing-index.jpg'), indexLarge);
     await writeFile(path.join(process.env.DRAWING_EVIDENCE_DIR, 'drawing-preview.jpg'), renderLarge);
+  }
+});
+
+async function pictureContext(bytes) {
+  const picture = await loadImage(bytes);
+  const ctx = createCanvas(picture.width, picture.height).getContext('2d');
+  ctx.drawImage(picture, 0, 0);
+  return ctx;
+}
+
+function referenceInk(ctx, {x, y, width, height, baseline}, font, label, color) {
+  const white = color === '#ffffff';
+  const expected = createCanvas(width, height).getContext('2d');
+  expected.fillStyle = white ? '#15558c' : '#e5eef8';
+  expected.fillRect(0, 0, width, height);
+  expected.fillStyle = color;
+  expected.font = font;
+  expected.textBaseline = 'middle';
+  expected.fillText(label, 0, baseline);
+  const actual = ctx.getImageData(x, y, width, height).data;
+  const reference = expected.getImageData(0, 0, width, height).data;
+  let common = 0, union = 0;
+  for (let pixel = 0; pixel < actual.length; pixel += 4) {
+    const painted = white ? actual[pixel] > 145 : actual[pixel] < 130;
+    const wanted = white ? reference[pixel] > 145 : reference[pixel] < 130;
+    if (painted || wanted) union++;
+    if (painted && wanted) common++;
+  }
+  return common / union;
+}
+
+test('第 2 輪 3：全未辨識及混合圖類的圖卡與索引副標使用正確數量', async t => {
+  const font = 'Microsoft JhengHei';
+  const f = await fixture(t, {worker: (job, args, timeout) => runDrawingWorker(job, {...args, preferred: font}, timeout)});
+  await f.setup();
+  for (const name of ['補充樓梯示意.pdf', '補充屋頂示意.pdf']) await f.file([first, category, '20261230', name]);
+  for (const name of ['S202 平面.pdf', '補充平面.pdf']) await f.file([first, '建照圖', '20261230', name]);
+  await f.scan();
+  await f.grant(alice, first);
+  const types = await f.send('text', '查圖面');
+  for (const [type, detail, other] of [
+    [category, '2 個檔案，未辨識圖號', '0 個圖號'],
+    ['建照圖', '1 個圖號\n另有 1 個未辨識圖號', '1 個圖號']
+  ]) {
+    assert.equal(cardDetail(types, type), detail + '\n最近更新 2026-12-30');
+    const index = await f.send('postback', card(types, type));
+    const ctx = await pictureContext(Buffer.from(await (await f.request(index[0].originalContentUrl)).arrayBuffer()));
+    const wanted = '第 1／1 張　' + detail.replace('\n', '　') + '　最近更新 2026-12-30';
+    const wrong = '第 1／1 張　' + other + '　最近更新 2026-12-30';
+    const face = await watermarkFont(font, false, wanted);
+    const region = {x: 49, y: 100, width: 900, height: 44, baseline: 22};
+    const hit = referenceInk(ctx, region, '30px "' + face.rendererFamily + '"', wanted, '#ffffff');
+    const miss = referenceInk(ctx, region, '30px "' + face.rendererFamily + '"', wrong, '#ffffff');
+    assert.ok(hit > 0.9 && hit > miss + 0.2, JSON.stringify({type, hit, miss}));
+  }
+  const found = await f.send('text', '補充平面');
+  assert.ok(pdfUrl(found));
+});
+
+test('第 2 輪 4：從 webhook 取得粗體索引，無粗體字型仍能取得一般體索引', async t => {
+  let preferred = 'Microsoft JhengHei';
+  const f = await fixture(t, {worker: (job, args, timeout) => runDrawingWorker(job, {...args, preferred}, timeout)});
+  await f.setup();
+  await f.file([first, category, '20261230', 'S202 地下四層平面.pdf']);
+  const regularOnly = 'DFKai-SB';
+  for (const [family, hasBold] of [[preferred, true], [regularOnly, false]]) {
+    preferred = family;
+    await f.scan();
+    await f.grant(alice, first);
+    const index = await f.index();
+    const original = await f.request(index[0].originalContentUrl);
+    assert.equal(original.status, 200);
+    assert.equal((await f.request(index[0].previewImageUrl)).status, 200);
+    const ctx = await pictureContext(Buffer.from(await original.arrayBuffer()));
+    const label = 'S202 地下四層平面 雲杉示範工地｜結構圖 索引表';
+    const bold = await watermarkFont(family, true, label), normal = await watermarkFont(family, false, label);
+    assert.equal(bold.isBold, hasBold);
+    const samples = [
+      ['S202', 34, {x: 60, y: 178, width: 120, height: 54, baseline: 27}, '#123f6b'],
+      ['地下四層平面', 33, {x: 185, y: 178, width: 380, height: 54, baseline: 27}, '#1e2d3c'],
+      ['雲杉示範工地｜結構圖 索引表', 57, {x: 49, y: 24, width: 1000, height: 82, baseline: 41}, '#ffffff']
+    ];
+    for (const [value, size, region, color] of samples) {
+      const regular = referenceInk(ctx, region, size + 'px "' + normal.rendererFamily + '"', value, color);
+      if (hasBold) {
+        const thick = referenceInk(ctx, region, 'bold ' + size + 'px "' + bold.rendererFamily + '"', value, color);
+        assert.ok(thick > 0.9 && thick > regular + 0.15, JSON.stringify({value, thick, regular}));
+      } else {
+        assert.ok(regular > 0.9, JSON.stringify({value, regular}));
+      }
+    }
   }
 });
 
