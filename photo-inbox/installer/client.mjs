@@ -46,6 +46,10 @@ export async function request(root,op,p={}){
 export const RELEASE_PUBLIC_KEY=null;
 const MAX_UPDATE_BYTES=2*1024**3;
 const RELEASE_FIELDS=['version','filename','size','sha256','notes','signature'];
+export const MAX_LOGIN_EXPANDED_BYTES=4*1024**3;
+export const MAX_LOGIN_ENTRIES=100000;
+const LOGIN_FIELDS=['kind',...RELEASE_FIELDS,'expandedBytes','entries'];
+export const releaseFilename=(version,kind='service')=>`LINEPhotoInbox-${version}-${kind==='login'?'Login.zip':'Setup.exe'}`;
 const isReleaseVersion=version=>typeof version==='string'&&/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version);
 
 // 離線發行工具與後台共用規則，不另設可調整的上限或版本比較。
@@ -96,25 +100,29 @@ async function verifyUpdateFile(installer,sha256,currentVersion,expectedSize){
 }
 
 // 公開金鑰由程式提供。測試可傳入臨時公開金鑰，更新資訊檔沒有金鑰欄位。
-export function verifyReleaseManifest(manifestJson,currentVersion,publicKey=RELEASE_PUBLIC_KEY){
+export function verifyReleaseManifest(manifestJson,currentVersion,publicKey=RELEASE_PUBLIC_KEY,kind='service'){
  if(publicKey==null||publicKey==='')return {available:false,message:updateMessage('發行更新未啟用',currentVersion)};
 
  const invalidFormat=()=>updateError('更新資訊檔格式不正確',currentVersion);
  if(typeof manifestJson!=='string')throw invalidFormat();
  let manifest;
  try{manifest=JSON.parse(manifestJson);}catch{throw invalidFormat();}
+ const expected=kind==='login'?LOGIN_FIELDS:RELEASE_FIELDS;
  if(!manifest||typeof manifest!=='object'||Array.isArray(manifest)||
-    Object.keys(manifest).length!==RELEASE_FIELDS.length||!RELEASE_FIELDS.every(field=>Object.hasOwn(manifest,field)))throw invalidFormat();
+    Object.keys(manifest).length!==expected.length||!expected.every(field=>Object.hasOwn(manifest,field)))throw invalidFormat();
  const {version,filename,size,sha256,notes,signature}=manifest;
  if(!isReleaseVersion(version)||!Number.isSafeInteger(size)||size<1||size>MAX_UPDATE_BYTES||
     typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256)||
     typeof notes!=='string'||!notes.trim()||typeof signature!=='string')throw invalidFormat();
- if(filename!==`LINEPhotoInbox-${version}-Setup.exe`)throw updateError('更新包檔名不符',currentVersion);
+ if(filename!==releaseFilename(version,kind))throw updateError('更新包檔名不符',currentVersion);
+ if(kind==='login'&&(manifest.kind!=='login'||version.length>96||size>=MAX_UPDATE_BYTES||
+    !Number.isSafeInteger(manifest.expandedBytes)||manifest.expandedBytes<1||manifest.expandedBytes>MAX_LOGIN_EXPANDED_BYTES||
+    !Number.isSafeInteger(manifest.entries)||manifest.entries<1||manifest.entries>MAX_LOGIN_ENTRIES))throw invalidFormat();
 
  // JSON.parse 會保留重複欄位的最後一個值。此格式只有單層欄位，
  // 完整略過每段 JSON 字串後，數出後面有冒號的欄位名稱。
  const propertyCount=Array.from(manifestJson.matchAll(/"(?:[^"\\]|\\.)*"\s*(:)?/gs)).filter(match=>match[1]).length;
- if(propertyCount!==RELEASE_FIELDS.length)throw invalidFormat();
+ if(propertyCount!==expected.length)throw invalidFormat();
 
  const signatureError=()=>updateError('更新包的發行簽章核對失敗',currentVersion);
  if(signature.length!==88)throw signatureError();
@@ -126,7 +134,7 @@ export function verifyReleaseManifest(manifestJson,currentVersion,publicKey=RELE
  catch{throw invalidKey();}
  if(key.type!=='public'||key.asymmetricKeyType!=='ed25519')throw invalidKey();
 
- const fields={version,filename,size,sha256,notes};
+ const fields=releaseFields(manifest,kind);
  const signedBytes=Buffer.from(JSON.stringify(fields),'utf8');
  let signed;
  try{signed=verify(null,signedBytes,key,signatureBytes);}catch{throw signatureError();}
@@ -136,8 +144,13 @@ export function verifyReleaseManifest(manifestJson,currentVersion,publicKey=RELE
  return {available:true,...fields};
 }
 
-export async function verifySignedUpdate(installer,manifestJson,currentVersion,publicKey=RELEASE_PUBLIC_KEY){
- const update=verifyReleaseManifest(manifestJson,currentVersion,publicKey);
+export function releaseFields({version,filename,size,sha256,notes,expandedBytes,entries},kind){
+ const fields={version,filename,size,sha256,notes};
+ return kind==='login'?{kind,...fields,expandedBytes,entries}:fields;
+}
+
+export async function verifySignedUpdate(installer,manifestJson,currentVersion,publicKey=RELEASE_PUBLIC_KEY,kind='service'){
+ const update=verifyReleaseManifest(manifestJson,currentVersion,publicKey,kind);
  if(!update.available)return update;
  if(typeof installer!=='string'||!path.isAbsolute(installer)||path.basename(installer)!==update.filename)throw updateError('更新包檔名或位置不符',currentVersion);
  const info=await lstat(installer).catch(()=>null);

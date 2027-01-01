@@ -54,7 +54,7 @@ export function createLoginSession({root,folder,destination,storage,confirm,
  if(saved&&(!validId(saved.account)||!saved.token||!saved.secret||!saved.backup))throw Error('CREDENTIAL_INVALID');
  const line=saved?adapter(saved.token):null;
  const guard=saved?managedLine(line,root,saved.account,saved.backup):null;
- let running=false,busy=false,changed=false,stopped=fs.existsSync(hold),pending,retry,problem='';
+ let running=false,busy=false,changed=false,stopped=fs.existsSync(hold),pending,retry,problem='',stopping;
  const runtime=path.join(root,'Runtime');
  const service=makeService({appData:folder,destination,assertReceipt,allowInvalidDestination:true,
   assertDrawingRoot:target=>guardReceiptDestination(target,runtime),
@@ -109,9 +109,24 @@ export function createLoginSession({root,folder,destination,storage,confirm,
   })().finally(()=>{pending=null;});
   return pending;
  }
- async function stop(){
-  stopped=true;clearTimeout(retry);await pending;
-  await service.stop();await service.tunnel.settled();running=false;
+ function stop({drain=false}={}){
+  if(stopping)return stopping;
+  stopped=true;clearTimeout(retry);
+  stopping=(async()=>{
+   await pending;
+   await service.stop({drain});await service.tunnel.settled();
+  })().finally(()=>{running=false;stopping=null;});
+  return stopping;
+ }
+ function pauseForUpdate(){
+  if(busy||changed||stopping)throw Error('settings');
+  const previous=stopped;
+  const settled=stop({drain:true});
+  return {settled,resume(){
+   void settled.then(()=>{stopped=previous||fs.existsSync(hold);start();},()=>{
+    problem='收件未確認恢復。請從通知區結束，再用開始功能表捷徑重新開啟。';
+   });
+  }};
  }
  async function restore(){
   return exclusive(async()=>{
@@ -124,5 +139,5 @@ export function createLoginSession({root,folder,destination,storage,confirm,
   });
  }
  const protectedRoots=['Data','Profile','Runtime'].map(name=>path.join(root,name));
- return {service,assertReceipt,protectedRoots,credentials,start,stop,restore,running:()=>running&&!stopped};
+ return {service,assertReceipt,protectedRoots,credentials,start,stop,restore,pauseForUpdate,running:()=>running&&!stopped};
 }

@@ -19,8 +19,8 @@ import {DESTINATION_RECHECK_MS} from '../destination.mjs';
 import {createController} from './controller.mjs';
 import {request,verifyPinnedUpdate,launchPinnedUpdate,restartInstalledService,UpdateVerificationError,RELEASE_PUBLIC_KEY} from '../installer/client.mjs';
 import {createReleaseChecker} from '../installer/release-check.mjs';
-import {cleanReleaseDownload,createReleaseDownload} from '../installer/release-download.mjs';
-import {installRelease} from '../installer/release-install.mjs';
+import {cleanReleaseDownload,cleanInterruptedLogin,createReleaseDownload} from '../installer/release-download.mjs';
+import {createLoginReleaseInstall} from '../installer/login-release-install.mjs';
 import {createReleaseUpdates} from './release-updates.mjs';
 import {createAutoStart,AUTO_START_ARGUMENT,shouldShowForLaunch} from './auto-start.mjs';
 import {createDesktopStopChannel} from './shutdown-channel.mjs';
@@ -62,7 +62,7 @@ else app.setPath('userData',path.join(app.getPath('appData'),'LINEPhotoInbox'));
 let loginLaunch={allowed:true};
 if(loginRoot)try{
  loginLaunch=loginUpdateLaunch(loginRoot,process.argv);
- if(!loginLaunch.allowed)dialog.showErrorBox('登入版更新','上次更新還沒完成，目前沒有收件。請重新開啟新版資料夾內的 Choose.exe，它會自動處理。');
+ if(!loginLaunch.allowed)dialog.showErrorBox('登入版更新','上次更新還沒完成，目前沒有收件。請用開始功能表的登入版捷徑復原，或重新開啟更新包內的 Choose.exe。');
 }
 catch{
  loginLaunch={allowed:false};
@@ -71,7 +71,7 @@ catch{
 if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
  void app.whenReady().then(async()=>{
  const confirmLoginUpdate=loginLaunch.id?await connectLoginUpdate(loginRoot,loginLaunch.id,()=>app.exit(1)):null;
- let rendererReady;
+ let rendererReady,loginReleaseReady=false;
  const loginUiReady=confirmLoginUpdate?new Promise(resolve=>{rendererReady=resolve;}):null;
  if(backendEvidence){
   if(process.env.GITHUB_ACTIONS!=='true'||process.env.PHOTO_INBOX_CI!=='1'||!installedRoot||!path.isAbsolute(backendEvidence))throw Error('CI 後台截圖環境不正確');
@@ -114,33 +114,49 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
   return request(installedRoot,op,p);
  }};
  const reporter=createIssueReporter({readReport:async()=>({version:installedRoot?(await controller.invoke('state')).version:PRODUCT_VERSION,windows:os.release(),rows:service?service.exportErrors():await request(installedRoot,'transfer.errors')}),openBrowser:openReportBrowser,writeClipboard:text=>clipboard.writeText(text)});
- let win,tray,quitting=false,updateRunning=false,restartRunning=false;
- const releaseEnabled=Boolean(installedRoot&&RELEASE_PUBLIC_KEY&&!independent);
+ let win,tray,quitting=false,updateRunning=false,restartRunning=false,updateStopping=false,updateDrained=false,managementInFlight=0;
+ const releaseEnabled=Boolean(session&&RELEASE_PUBLIC_KEY&&!independent);
+ const loginUpdate=releaseEnabled?createLoginReleaseInstall({
+  root:loginRoot,currentVersion:PRODUCT_VERSION,publicKey:RELEASE_PUBLIC_KEY,
+  async prepareStop(){
+   if(quitting||managementInFlight)throw Error('settings');
+   const pause=session.pauseForUpdate();
+   updateStopping=true;
+   const imports=controller.shutdown();
+   const resume=()=>{
+    updateStopping=false;updateDrained=false;pause.resume();
+    void imports.then(()=>controller.resumeImports(),()=>{});
+   };
+   let timer;
+   try{
+    await Promise.race([Promise.all([pause.settled,imports]),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('drain')),25000);})]);
+    updateDrained=true;
+    return {resume};
+   }catch{resume();throw Error('drain');}
+   finally{clearTimeout(timer);}
+  },
+  quit(){setImmediate(()=>app.quit());},
+  onShutdownTimeout(message){
+   quitting=false;
+   show();
+   releaseUpdates.handoffFailed(message);
+  },
+ }):null;
  const download=releaseEnabled?createReleaseDownload({
-  root:installedRoot,currentVersion:PRODUCT_VERSION,publicKey:RELEASE_PUBLIC_KEY,
-  install:(file,update)=>installRelease(installedRoot,PRODUCT_VERSION,file,update,path.resolve(process.execPath,'..','..','ServiceHost.exe')),
+  root:loginRoot,currentVersion:PRODUCT_VERSION,publicKey:RELEASE_PUBLIC_KEY,kind:'login',request:globalThis.fetch,
+  ...loginUpdate,
  }):null;
  // 舊版後台中途關閉留下的暫存，先清理再允許新的下載。
- const releaseCleanup=installedRoot&&!independent?cleanReleaseDownload(installedRoot).catch(()=>{}):Promise.resolve();
+ const releaseCleanup=installedRoot&&!independent?cleanReleaseDownload(installedRoot).catch(()=>{}):
+  releaseEnabled&&!confirmLoginUpdate?cleanInterruptedLogin(loginRoot).catch(()=>{}):Promise.resolve();
  const releaseUpdates=releaseEnabled?createReleaseUpdates({
-  checker:createReleaseChecker({root:installedRoot,currentVersion:PRODUCT_VERSION}),
+  checker:createReleaseChecker({root:loginRoot,currentVersion:PRODUCT_VERSION,login:true}),
   download,
   publish:value=>{
    const renderer=win?.webContents;
    if(renderer&&!renderer.isDestroyed())try{renderer.send('photo-inbox:release',value);}catch{/* 後台正在關閉。 */}
   },
-  async onInstallError(_error,version){
-   try{
-    const health=JSON.parse(await readFile(path.join(installedRoot,'health.json'),'utf8'));
-    if(health.version===PRODUCT_VERSION&&health.ready===true&&
-       (await request(installedRoot,'state')).version===PRODUCT_VERSION){
-     const record=JSON.parse(await readFile(path.join(installedRoot,'update-result.json'),'utf8').catch(()=>'null'));
-     const rolledBack=record?.status==='rolled_back'&&record.toVersion===version&&record.version===PRODUCT_VERSION;
-     return `${rolledBack?'更新失敗，已還原 '+PRODUCT_VERSION:'安裝程式未完成更新'}，目前仍是 ${PRODUCT_VERSION}，收件照常`;
-    }
-   }catch{}
-   return '安裝未完成確認，請重新開啟後台查看版本與收件狀態';
-  },
+  onInstallError:()=>`無法交接更新，目前版本 ${PRODUCT_VERSION}。請在首頁確認收件狀態。`,
  }):null;
  const documentWindows=new Set();
  const escapeDocument=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -208,6 +224,9 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
  }
  ipcMain.handle('photo-inbox:manage',async(event,op,p)=>{
   if(event.sender!==win?.webContents||event.senderFrame!==win.webContents.mainFrame||event.senderFrame.url!==page)throw Error('拒絕非本機主畫面的管理請求');
+  const managed=releaseEnabled&&op!=='state'&&!['update.check','release.ignore','release.cancel','release.install'].includes(op);
+  if(managed&&updateStopping)throw Error('更新正在交接，請等待新版後台開啟');
+  if(managed)managementInFlight++;
   try{
    if(op==='appearance'){
     if(p.op==='copy'){
@@ -241,12 +260,13 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
    if(op==='state'){
     const state=await controller.invoke(op,p);
     if(session){
-     const loginState={...state,loginMode:true,status:{...state.status,running:session.running()},autoStart:autoStart.status(),reportIssueEnabled:false};
+     if(!confirmLoginUpdate||loginReleaseReady)releaseUpdates?.autoCheck(state.global.autoCheckUpdates!==false);
+     const loginState={...state,loginMode:true,status:{...state.status,running:session.running()},autoStart:autoStart.status(),reportIssueEnabled:false,
+      ...(releaseEnabled?{release:releaseUpdates.view()}:{})};
      rendererReady?.(loginState.version);
      return loginState;
     }
-    releaseUpdates?.autoCheck(state.global.autoCheckUpdates!==false);
-    return {...state,reportIssueEnabled:reporter.enabled,...(releaseEnabled?{release:releaseUpdates.view()}:{})};
+    return {...state,reportIssueEnabled:reporter.enabled};
    }
    if(op==='document.notice'||op==='document.tutorial')return openDocument(op.slice('document.'.length));
    if(op==='destination.open'){
@@ -265,24 +285,23 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
     restartRunning=true;try{const state=await request(installedRoot,'state');return await restartInstalledService(installedRoot,state.version,independent);}finally{restartRunning=false;}
    }
    if(op==='update.check'){
+    if(session)return releaseUpdates?releaseUpdates.check():{available:false,message:'新版查詢未啟用'};
     if(independent)return {available:false,message:'D 槽獨立模式請使用相符的專用安裝包更新。'};
     if(!installedRoot)return {available:false,message:'開發預覽版未安裝；請使用安裝版管理更新'};
-    const [state,releaseCheck]=await Promise.all([request(installedRoot,'state'),releaseUpdates?.check()]);
+    const state=await request(installedRoot,'state');
     const update=await verifyPinnedUpdate(installedRoot,state.version);
     const {installer,...safe}=update;
-    return releaseCheck?{...safe,releaseMessage:releaseCheck.message}:safe;
+    return safe;
    }
    if(op==='release.ignore'||op==='release.cancel'||op==='release.install'){
     if(!releaseUpdates)throw Error('更新下載尚未啟用');
     if(op==='release.cancel')return releaseUpdates.cancel();
     if(op==='release.ignore')return releaseUpdates.ignore(p?.version);
-    if(updateRunning||restartRunning)throw Error('更新或重啟正在進行，請等待完成');
+    if(updateRunning||restartRunning||updateStopping)throw Error('更新或重啟正在進行，請等待完成');
     updateRunning=true;
     try{
      await releaseCleanup;
-     const result=await releaseUpdates.start(p?.version);
-     if(result?.completed)setTimeout(()=>app.quit(),2500);
-     return result;
+     return await releaseUpdates.start(p?.version);
     }finally{updateRunning=false;}
    }
    if(op==='update.install'){
@@ -308,7 +327,7 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
    // Do not send exception stacks, paths, media text or credential values to renderer.
    const known=/^(不允許|文字長度|樣板|欄位|浮水印|指定字型|LOGO|照片|收到|至少|請先|請填|使用者|群組|存檔位置|收件根目錄|目的地|檔案|此類型|Windows|必須|缺少|拍照|檔名|預設|沒有|找不到|無法|核定|更新|背景|圖文|圖面|圖說)/;
    throw Error(error instanceof UpdateVerificationError||known.test(error.message)?error.message:'管理操作失敗，請檢查輸入與本機資料夾權限');
-  }
+  }finally{if(managed)managementInFlight--;}
  });
  if(session&&!confirmLoginUpdate){
   const marker=path.join(loginRoot,'Data','startup-request');
@@ -346,6 +365,7 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
  app.on('second-instance',(_event,argv)=>{if(shouldShowForLaunch(argv))show();});app.on('activate',show);
  app.on('before-quit',event=>{
   if(quitting)return;
+  if(updateDrained){quitting=true;return;}
   event.preventDefault();quitting=true;clearInterval(recoveryTimer);desktopStopChannel?.close();
   const stopImport=service?controller.shutdown():Promise.resolve();
   void Promise.allSettled([stopImport,download?.shutdown()]).then(()=>session?session.stop():service?service.core.drain():undefined).catch(()=>{}).finally(()=>app.quit());
@@ -355,6 +375,7 @@ if(!loginLaunch.allowed||!app.requestSingleInstanceLock()){app.quit();}else{
   const visible=win.isVisible()?Promise.resolve():new Promise(resolve=>win.once('show',resolve));
   const [version]=await Promise.all([loginUiReady,visible]);
   await confirmLoginUpdate(version);
+  loginReleaseReady=true;
   void session.start();
  }
  }).catch(()=>{dialog.showErrorBox('LINE 拍照收件小幫手',loginRoot?'登入版無法啟動。請使用原安裝帳號並核對資料位置，勿用管理員重試。':'後台無法啟動。請確認背景服務正常，並以本機管理者權限開啟；依隨包說明檢查權限與版本。');app.exit(1);});

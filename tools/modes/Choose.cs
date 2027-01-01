@@ -35,7 +35,9 @@ internal static class Setup {
  struct Attr { public int size; public IntPtr descriptor; public int inherit; }
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
  static extern bool CreateDirectoryW(string path,ref Attr attr);
- static bool Trusted(string id){return id=="S-1-5-18"||id=="S-1-5-32-544";}
+ // Windows creates the system disk with TrustedInstaller as its owner.
+ const string Installer="S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+ static bool Trusted(string id){return id=="S-1-5-18"||id=="S-1-5-32-544"||id==Installer;}
  internal static void CheckVolume(string disk){
   var drive=new DriveInfo(disk);
   if(drive.DriveType!=DriveType.Fixed||drive.DriveFormat!="NTFS"||drive.AvailableFreeSpace<1073741824L)throw new IOException();
@@ -108,12 +110,16 @@ internal static class Setup {
    Expand(s,root);
    foreach(var name in new[]{"Data","Profile","Photos"})Directory.CreateDirectory(Path.Combine(root,name));
    var exe=Path.Combine(root,@"Runtime\Inbox.exe");
+   var launcher=Path.Combine(root,"LoginLauncher.exe");
+   var helper=Path.Combine(root,@"Runtime\LoginUpdate.exe");
+   if(File.Exists(helper))File.Copy(helper,launcher,false);
    if(auto)File.WriteAllText(Path.Combine(root,@"Data\startup-request"),"1");
    var link=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"LINE 拍照收件小幫手（登入版）.lnk");
    if(!File.Exists(link)){
     dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
     dynamic shortcut=shell.CreateShortcut(link);
-    shortcut.TargetPath=exe;shortcut.WorkingDirectory=Path.GetDirectoryName(exe);shortcut.Save();
+    shortcut.TargetPath=File.Exists(launcher)?launcher:exe;
+    shortcut.WorkingDirectory=Path.GetDirectoryName((string)shortcut.TargetPath);shortcut.Save();
    }
    Process.Start(new ProcessStartInfo(exe){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(exe)});
   }

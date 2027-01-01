@@ -3,18 +3,20 @@ import {createHash,createPrivateKey,createPublicKey,randomUUID,sign} from 'node:
 import {link,lstat,open,readdir,realpath,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
+import {pathToFileURL} from 'node:url';
 import {
  isReleaseVersion,MAX_UPDATE_BYTES,RELEASE_PUBLIC_KEY,UpdateVerificationError,versionBlockReason,verifySignedUpdate,
+ releaseFilename,releaseFields,MAX_LOGIN_EXPANDED_BYTES,MAX_LOGIN_ENTRIES,
 } from '../photo-inbox/installer/client.mjs';
-import {MANIFEST_BYTES,MANIFEST_NAME,NOTES_LENGTH} from '../photo-inbox/installer/release-check-internal.mjs';
+import {LOGIN_MANIFEST_NAME,MANIFEST_BYTES,MANIFEST_NAME,NOTES_LENGTH} from '../photo-inbox/installer/release-check-internal.mjs';
 
 const reviewFile='release-review.json';
 const notesFile='release-notes.txt';
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const pretty=value=>JSON.stringify(value,null,2)+'\n';
 const maxKeyBytes=4096;
-const usage='用法請見 docs/photo-inbox/RELEASE-CHECK.md。只接受 prepare、sign 或 verify 和指定選項。';
-class ReleaseError extends Error{}
+const usage='用法請見 docs/photo-inbox/RELEASE-CHECK.md。只接受 prepare、sign 或 verify 和指定選項。登入版加 --kind=login。';
+export class ReleaseError extends Error{}
 function requireThat(condition,message){
  if(!condition)throw new ReleaseError(message);
 }
@@ -24,16 +26,18 @@ function argumentsFor([command,...args]){
  const names=['dir','current','version'];
  if(command!=='prepare')names.push('public-key');
  if(command==='sign')names.push('review');
- const options=Object.fromEntries(names.map(name=>[name,{type:'string'}]));
+ const options=Object.fromEntries([...names,'kind'].map(name=>[name,{type:'string'}]));
  let values;
  try{({values}=parseArgs({args,options,strict:true}));}
  catch{throw new ReleaseError(usage);}
- requireThat(args.length===names.length&&names.every(name=>values[name]&&args.includes('--'+name+'='+values[name])),usage);
+ if(values.kind!==undefined)names.push('kind');
+ requireThat(args.length===names.length&&names.every(name=>values[name]&&args.includes('--'+name+'='+values[name]))&&
+  [undefined,'service','login'].includes(values.kind),usage);
  const {current,version,dir,review}=values;
  requireThat(isReleaseVersion(current)&&isReleaseVersion(version),'請填前一個正式版號與這次的三段正式版號。');
  requireThat(!versionBlockReason(version,current),'新版必須高於前一個正式版號。');
  if(command==='sign')requireThat(/^[a-f0-9]{64}$/.test(review),'請提供已審閱的清單摘要。');
- return {command,current,version,dir,review,publicFile:values['public-key']};
+ return {command,current,version,dir,review,publicFile:values['public-key'],kind:values.kind??'service'};
 }
 
 async function regularFile(filename,limit){
@@ -87,16 +91,20 @@ function validateNotes(notes){
   '更新說明可能含有憑證，請停止並檢查。');
 }
 
-async function prepareFields({dir,version,filename,installer,entries}){
- const buildName='build-'+version+'.json';
+export async function prepareFields({dir,version,filename,installer,entries,kind}){
+ const login=kind==='login';
+ const buildName=(login?'login-build-':'build-')+version+'.json';
  requireThat(entries.includes(buildName)&&entries.includes(notesFile),'缺少同版本建置紀錄或更新說明。');
  const text=await readText(path.join(dir,buildName),64*1024);
  const build=JSON.parse(text);
  // 只讀 build.mjs 寫出的 JSON，拒絕重複欄位被 JSON.parse 靜默取代。
  const normalized=text.replaceAll('\r\n','\n').trim();
  requireThat(normalized===JSON.stringify(build,null,2)||normalized===JSON.stringify(build),'建置紀錄不是原始輸出格式。');
- const data=build?.installer;
+ const data=login?{...build,file:build?.filename,bytes:build?.size,limitBytes:MAX_UPDATE_BYTES}:build?.installer;
  requireThat(build?.version===version&&data?.file===filename&&data.limitBytes===MAX_UPDATE_BYTES,'建置版號、安裝檔名或大小上限不符。');
+ if(login)requireThat(Object.keys(build).length===7&&build.kind==='login'&&version.length<=96&&
+  Number.isSafeInteger(build.expandedBytes)&&build.expandedBytes>=1&&build.expandedBytes<=MAX_LOGIN_EXPANDED_BYTES&&
+  Number.isSafeInteger(build.entries)&&build.entries>=1&&build.entries<=MAX_LOGIN_ENTRIES,'登入版建置紀錄或解壓空間不符。');
  // #44 獨立版不走一般通道，改檔名也不能簽。
  requireThat(![build,data].some(item=>Object.hasOwn(item,'layout')||Object.hasOwn(item,'driveSource')),
   'D 槽獨立版或未知安裝模式不可使用一般發行通道。');
@@ -106,7 +114,7 @@ async function prepareFields({dir,version,filename,installer,entries}){
  validateNotes(notes);
  const {size,sha256}=await hashSetup(installer);
  requireThat(data.bytes===size&&data.sha256===sha256,'安裝檔大小或 SHA-256 與建置紀錄不符。');
- return {version,filename,size,sha256,notes};
+ return releaseFields({version,filename,size,sha256,notes,expandedBytes:build.expandedBytes,entries:build.entries},kind);
 }
 
 function isInside(root,filename){
@@ -114,10 +122,18 @@ function isInside(root,filename){
  return relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative);
 }
 
-function localPath(value){
+export function localPath(value){
  const file=path.resolve(value);
  requireThat(!/^[/\\]{2}/.test(file)&&!file.slice(path.parse(file).root.length).includes(':'),'請使用本機一般路徑。');
  return file;
+}
+
+export async function outsideProject(value){
+ const file=localPath(value);
+ const project=await realpath(path.resolve(import.meta.dirname,'..'));
+ const resolved=await realpath(file);
+ requireThat(!isInside(project,resolved),'請在專案外的獨立資料夾操作。');
+ return resolved;
 }
 
 async function trustedKey({publicFile,dir}){
@@ -128,8 +144,11 @@ async function trustedKey({publicFile,dir}){
   '請提供獨立的 SPKI 公開金鑰檔。');
  const key=createPublicKey(pem);
  requireThat(key.asymmetricKeyType==='ed25519','發行公鑰須使用 Ed25519。');
- if(RELEASE_PUBLIC_KEY)requireThat(key.equals(createPublicKey(RELEASE_PUBLIC_KEY)),'與已內建的發行公鑰不符。');
+ requireEmbeddedKey(key);
  return key;
+}
+export function requireEmbeddedKey(key){
+ if(RELEASE_PUBLIC_KEY)requireThat(key.equals(createPublicKey(RELEASE_PUBLIC_KEY)),'選到的金鑰與程式內建的發行公鑰不符。');
 }
 
 // 只在輸入與覆核都通過後讀取一次。本機管線不經命令列、環境變數或日誌。
@@ -158,7 +177,7 @@ async function signingKey(publicKey){
 }
 
 // 先完整寫入同一目錄的專用暫存檔。link 不會取代現有名稱，競爭建立也只允許一份成功。
-async function publishFile(dir,name,content){
+export async function publishFile(dir,name,content){
  const temp=path.join(dir,'.release-'+randomUUID()+'.tmp');
  const file=await open(temp,'wx',0o600);
  try{
@@ -168,10 +187,10 @@ async function publishFile(dir,name,content){
  }finally{await unlink(temp);}
 }
 
-async function verifyPair({installer,current,version},body,key){
+async function verifyPair({installer,current,version,kind},body,key){
  requireThat(Buffer.byteLength(body)<=MANIFEST_BYTES,'更新資訊檔超過 32 KiB。');
  let checked;
- try{checked=await verifySignedUpdate(installer,body,current,key);}
+ try{checked=await verifySignedUpdate(installer,body,current,key,kind);}
  catch(error){
   if(!(error instanceof UpdateVerificationError))throw error;
   // 後台訊息的結尾描述收件狀態，離線工具只能證明這兩個檔案的情形。
@@ -182,46 +201,58 @@ async function verifyPair({installer,current,version},body,key){
  return checked;
 }
 
-async function run(){
- const options=argumentsFor(process.argv.slice(2));
- const {version,command}=options;
+export async function releaseJob(options){
+ const {version,kind}=options;
+ requireThat(isReleaseVersion(version)&&isReleaseVersion(options.current)&&!versionBlockReason(version,options.current),'請填正確的正式版號，新版必須高於前一版。');
  const folder=localPath(options.dir);
  requireThat((await lstat(folder)).isDirectory(),'請使用本機專用資料夾。');
- const dir=await realpath(folder);
- requireThat(!isInside(path.resolve(import.meta.dirname,'..'),dir),'請在專案外的獨立資料夾操作。');
- const filename='LINEPhotoInbox-'+version+'-Setup.exe';
+ const dir=await outsideProject(folder);
+ const filename=releaseFilename(version,kind);
  const entries=await readdir(dir);
- requireThat(entries.includes(filename),'找不到檔名完全相符的一般版安裝檔。');
- const job={...options,dir,entries,filename,installer:path.join(dir,filename)};
- const manifest=path.join(dir,MANIFEST_NAME);
+ requireThat(entries.includes(filename),kind==='login'?'找不到檔名完全相符的登入版更新包。':'找不到檔名完全相符的一般版安裝檔。');
+ const manifestName=kind==='login'?LOGIN_MANIFEST_NAME:MANIFEST_NAME;
+ return {...options,dir,entries,filename,installer:path.join(dir,filename),manifestName};
+}
+
+export async function signReviewed(job,fields,key,secret){
+ const latest=await prepareFields(job);
+ requireThat(pretty(latest)===pretty(fields),'審閱後內容變更，請重新核對。');
+ const signature=sign(null,Buffer.from(JSON.stringify(fields),'utf8'),secret).toString('base64');
+ const body=pretty({...fields,signature});
+ await verifyPair(job,body,key);
+ await publishFile(job.dir,job.manifestName,body);
+}
+
+async function run(){
+ const job=await releaseJob(argumentsFor(process.argv.slice(2)));
+ const {dir,entries,filename,manifestName,kind,command}=job;
+ const reviewName=kind==='login'?'login-'+reviewFile:reviewFile;
+ const manifest=path.join(dir,manifestName);
  if(command==='verify'){
-  requireThat(entries.includes(MANIFEST_NAME),'缺少正式更新資訊檔。');
+  requireThat(entries.includes(manifestName),'缺少正式更新資訊檔。');
   const body=await readText(manifest,MANIFEST_BYTES);
   const verified=await verifyPair(job,body,await trustedKey(job));
   console.log('附件核對通過',verified.filename,verified.size,verified.sha256);
   return;
  }
- requireThat(!entries.includes(MANIFEST_NAME),'已有更新資訊檔。請改用新的資料夾。');
+ requireThat(!entries.includes(manifestName),'已有更新資訊檔。請改用新的資料夾。');
  const fields=await prepareFields(job);
  const review=pretty(fields);
  const digest=sha256(review);
  if(command==='prepare'){
-  await publishFile(dir,reviewFile,review);
-  console.log('請核對',reviewFile,'與原始建置結果。清單 SHA-256',digest);
+  await publishFile(dir,reviewName,review);
+  console.log('請核對',reviewName,'與原始建置結果。清單 SHA-256',digest);
   return;
  }
- requireThat(entries.includes(reviewFile)&&digest===options.review&&
-  await readText(path.join(dir,reviewFile),MANIFEST_BYTES)===review,'審閱後內容變更，請重新核對。');
+ requireThat(entries.includes(reviewName)&&digest===job.review&&
+  await readText(path.join(dir,reviewName),MANIFEST_BYTES)===review,'審閱後內容變更，請重新核對。');
  const key=await trustedKey(job);
  const secret=await signingKey(key);
- const signature=sign(null,Buffer.from(JSON.stringify(fields),'utf8'),secret).toString('base64');
- const body=pretty({...fields,signature});
- await verifyPair(job,body,key);
- await publishFile(dir,MANIFEST_NAME,body);
- console.log('已離線簽署並核對',MANIFEST_NAME,filename);
+ await signReviewed(job,fields,key,secret);
+ console.log('已離線簽署並核對',manifestName,filename);
 }
 
-try{await run();}
+if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url)try{await run();}
 catch(error){
  // 不轉印例外、參數、更新文字、檔案路徑或 OpenSSL 診斷。
  const fileError={EEXIST:'已有同名檔案，請保留原檔並使用新的資料夾。',ENOENT:'找不到指定的檔案或資料夾。',

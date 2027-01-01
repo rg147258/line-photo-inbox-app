@@ -211,6 +211,21 @@ internal static class LoginUpdateFiles {
    if (RuntimeVersion(stage, Exe) != Version) throw new InvalidDataException();
   }
 
+  internal void VerifyOnlineRunner() {
+   ZipArchiveEntry runner;
+   if (!files.TryGetValue("LoginUpdate.exe", out runner) || runner.Length < 1 || runner.Length > 2 * 1024 * 1024) throw new InvalidDataException();
+   using (var reader = new StreamReader(files[Package].Open(), new UTF8Encoding(false, true)))
+   using (var executable = runner.Open()) {
+    var contents = new char[MaxManifest + 1];
+    int count = reader.ReadBlock(contents, 0, contents.Length);
+    if (count > MaxManifest) throw new InvalidDataException();
+    var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(new string(contents, 0, count));
+    object pin;
+    if (!json.TryGetValue("loginUpdateSha256", out pin) || !string.Equals(pin as string, Setup.Hash(executable).ToLowerInvariant(), StringComparison.Ordinal))
+     throw new InvalidDataException();
+   }
+  }
+
   public void Dispose() { archive.Dispose(); }
  }
 

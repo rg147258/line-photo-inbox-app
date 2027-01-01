@@ -1,5 +1,6 @@
 import {open,rename,writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {releaseFilename} from './client.mjs';
 
 // Reserved test addresses are identifiers for the injected offline transport.
 // There is no public repository, ambient network transport or configurable origin.
@@ -7,6 +8,14 @@ const LATEST_URL='https://api.release.invalid/repos/test/inbox/releases/latest';
 const ASSET_BASE='https://release.invalid/test/inbox/releases/download/';
 const MANIFEST_NAME='release-manifest.json';
 const CDN_HOST='assets.release.invalid';
+const SERVICE={latest:LATEST_URL,base:ASSET_BASE,manifest:MANIFEST_NAME,cdn:CDN_HOST};
+const LOGIN={
+ latest:'https://api.github.com/repos/rg147258/line-photo-inbox-app/releases/latest',
+ base:'https://github.com/rg147258/line-photo-inbox-app/releases/download/',
+ manifest:'login-release-manifest.json',cdn:'release-assets.githubusercontent.com',
+};
+export const LOGIN_MANIFEST_NAME=LOGIN.manifest;
+const sourceFor=kind=>kind==='login'?LOGIN:SERVICE;
 const MAX_REDIRECTS=4;
 const RELEASE_BYTES=256*1024;
 const MANIFEST_BYTES=32*1024;
@@ -28,27 +37,31 @@ const MESSAGES={
  unavailable:'現在查不到新版，稍後再試',
 };
 
-export function releaseAssetUrl(tag,filename){
+export function releaseAssetUrl(tag,filename,kind){
  if(typeof tag!=='string'||typeof filename!=='string')throw Error('RELEASE_REDIRECT');
  const version=tag.replace(/^v/,'');
- if(!VERSION.test(version)||![MANIFEST_NAME,`LINEPhotoInbox-${version}-Setup.exe`].includes(filename))throw Error('RELEASE_REDIRECT');
- return ASSET_BASE+tag+'/'+filename;
+ const source=sourceFor(kind);
+ if(!VERSION.test(version)||![source.manifest,releaseFilename(version,kind)].includes(filename))throw Error('RELEASE_REDIRECT');
+ return source.base+tag+'/'+filename;
 }
-function allowedInitial(value,asset){
- if(!asset)return value===LATEST_URL;
- if(typeof value!=='string'||!value.startsWith(ASSET_BASE))return false;
- const parts=value.slice(ASSET_BASE.length).split('/');
- return parts.length===2&&releaseAssetUrl(...parts)===value;
+function allowedInitial(value,asset,kind){
+ const source=sourceFor(kind);
+ if(!asset)return value===source.latest;
+ if(typeof value!=='string'||!value.startsWith(source.base))return false;
+ const parts=value.slice(source.base.length).split('/');
+ return parts.length===2&&releaseAssetUrl(parts[0],parts[1],kind)===value;
 }
 export function hasTestTransport(request){
  return typeof request==='function'&&request!==globalThis.fetch;
 }
 const isReleaseTag=(tag,version)=>tag===version||tag==='v'+version;
 
-function permittedUrl(url,initialUrl,asset){
+export const hasReleaseTransport=(request,kind)=>kind==='login'?typeof request==='function':hasTestTransport(request);
+
+function permittedUrl(url,initialUrl,asset,kind){
  if(url.protocol!=='https:'||url.port||url.username||url.password||url.hash)return false;
  if(url.href===initialUrl)return true;
- return asset&&url.hostname===CDN_HOST&&/^\/github-production-release-asset\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(url.pathname);
+ return asset&&url.hostname===sourceFor(kind).cdn&&/^\/github-production-release-asset\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(url.pathname);
 }
 
 function rateLimitDelay(response,wallTime){
@@ -78,18 +91,21 @@ async function readResponse(response,limit){
  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,bytes));
 }
 
-export async function fetchReleaseResponse(initialUrl,{request,signal,asset=false,accept='application/json',onResponse=()=>{}},read){
- if(!hasTestTransport(request)||!allowedInitial(initialUrl,asset))throw Error('RELEASE_REDIRECT');
+export async function fetchReleaseResponse(initialUrl,{request,signal,asset=false,accept='application/json',onResponse=()=>{},kind},read){
+ if(!hasReleaseTransport(request,kind)||!allowedInitial(initialUrl,asset,kind))throw Error('RELEASE_REDIRECT');
  let url=new URL(initialUrl);
  for(let redirects=0;redirects<=MAX_REDIRECTS;redirects++){
   signal.throwIfAborted();
-  if(!permittedUrl(url,initialUrl,asset))throw Error('RELEASE_REDIRECT');
-  const response=await request(url.href,{
-   signal,
-   redirect:'manual',
-   credentials:'omit',
-   headers:{accept,'user-agent':'LINEPhotoInbox-release-check'},
-  });
+  if(!permittedUrl(url,initialUrl,asset,kind)||(kind==='login'&&redirects>0&&url.href===initialUrl))throw Error('RELEASE_REDIRECT');
+  let response;
+  try{
+   response=await request(url.href,{
+    signal,
+    redirect:'manual',
+    credentials:'omit',
+    headers:{accept,'user-agent':'LINEPhotoInbox-release-check'},
+   });
+  }catch{throw Error('RELEASE_NETWORK');}
   try{
    onResponse(response);
    if(response.status===200)return await read(response);
@@ -115,17 +131,20 @@ function availableOutcome(verified,manifest,tag){
 }
 
 async function findRelease(network,verifyRelease){
- const release=JSON.parse(await fetchText(LATEST_URL,network));
+ const {kind}=network;
+ const source=sourceFor(kind);
+ const release=JSON.parse(await fetchText(source.latest,network));
  if(typeof release?.draft!=='boolean'||typeof release.prerelease!=='boolean')throw Error();
  if(release.draft||release.prerelease)return {status:'current'};
 
  const tag=release.tag_name;
  const version=typeof tag==='string'?tag.replace(/^v/,''):'';
  if(!VERSION.test(version)||!Array.isArray(release.assets))throw Error();
- if(release.assets.filter(asset=>asset?.name===MANIFEST_NAME).length!==1)throw Error();
+ if(release.assets.filter(asset=>asset?.name===source.manifest).length!==1)throw Error();
+ if(kind==='login'&&release.assets.filter(asset=>asset?.name===releaseFilename(version,kind)).length!==1)throw Error();
 
  // 附件網址依固定庫名、正式標籤與資訊檔名組成，忽略發行資料提供的網址。
- const manifest=await fetchText(releaseAssetUrl(tag,MANIFEST_NAME),network,true);
+ const manifest=await fetchText(releaseAssetUrl(tag,source.manifest,kind),network,true);
  const verified=verifyRelease(manifest);
  if(JSON.parse(manifest).version!==version)throw Error();
  if(!verified.available)return {status:'current'};
@@ -148,10 +167,10 @@ async function readState(file){
  }
 }
 
-// 只有明確注入的測試傳輸可在隔離環境使用。未提供時不載入快取或送出請求。
+// 傳輸由入口提供。停用時不載入快取或送出請求。
 export function createReleaseCheckerInternal({
  root,currentVersion,verify,now=Date.now,monotonicNow=()=>performance.now(),
- request,timeoutMs=5000,
+ request,timeoutMs=5000,kind,
 }){
  const file=path.join(root,'release-check.json');
  const temporary=file+'.tmp';
@@ -238,7 +257,7 @@ export function createReleaseCheckerInternal({
   const expired=new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error()),{once:true}));
   expired.catch(()=>{});
   try{
-   outcome=await Promise.race([findRelease({request,signal,onResponse},verify),expired]);
+   outcome=await Promise.race([findRelease({request,signal,onResponse,kind},verify),expired]);
   }catch{
    outcome={status:'unavailable'};
   }
@@ -247,7 +266,7 @@ export function createReleaseCheckerInternal({
  }
 
  async function check({manual=false}={}){
-  if(!verify||!hasTestTransport(request))return {status:'disabled',message:MESSAGES.disabled};
+  if(!verify||!hasReleaseTransport(request,kind))return {status:'disabled',message:MESSAGES.disabled};
   await (loaded??=load());
   if(!pending){
    const timestamp=time();
@@ -259,7 +278,7 @@ export function createReleaseCheckerInternal({
  }
 
  async function ignoreVersion(version){
-  if(!verify||!hasTestTransport(request))return false;
+  if(!verify||!hasReleaseTransport(request,kind))return false;
   await (loaded??=load());
   if(outcome.status!=='available'||outcome.version!==version)return false;
   ignoredVersion=version;

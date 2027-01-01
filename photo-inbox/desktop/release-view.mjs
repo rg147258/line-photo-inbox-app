@@ -31,7 +31,7 @@ export function createReleaseView({invoke,updateSummary}){
     status.className+=' '+(phase==='failed'?'alert':'hint');
     status.textContent={
      preparing:'準備下載更新',downloading:'下載中',verifying:'核對中，請稍候',
-     installing:'安裝中，收件將暫停。完成後請重新開啟後台。',
+     installing:'正在交接更新，收件將暫停。完成後後台會自動開啟。',
      cancelled:'已取消下載，收件照常',completed:'已更新至 '+progress.version+'，請重新開啟後台',
      failed:progress.message,
     }[phase]??'';
@@ -62,7 +62,7 @@ export function createReleaseView({invoke,updateSummary}){
     return;
    }
    if(working||!version)return;
-   if(action==='install'&&!await ask('確定更新至 '+version+'？下載時會照常收件，安裝時會暫停收件幾分鐘。完成後請重新開啟後台。'))return;
+   if(action==='install'&&!await ask('確定更新至 '+version+'？下載時會照常收件，安裝時會暫停收件幾分鐘。完成後後台會自動開啟。'))return;
    working=true;
    control.ariaBusy='true';
    try{await invoke('release.'+action,{version});}

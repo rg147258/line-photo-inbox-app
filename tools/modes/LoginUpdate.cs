@@ -10,7 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-// Choose and a future offline release runner use the same transaction. The caller
+// Choose and the login release runner use the same transaction. The caller
 // supplies the already trusted release version and SHA-256, never a destination.
 internal sealed class LoginUpdate {
  internal const string JournalName = "login-update.state";
@@ -45,6 +45,14 @@ internal sealed class LoginUpdate {
   sid = WindowsIdentity.GetCurrent().User;
  }
 
+ internal static LoginUpdate AtInstalledRoot(string destination) {
+  if (!Setup.Homes().Contains(destination, StringComparer.OrdinalIgnoreCase))
+   throw new LoginUpdateException("無法確認這是目前帳號的登入版資料夾。");
+  return new LoginUpdate(destination);
+ }
+
+ internal Action<string> Progress;
+
 #if MODE_TESTS
  internal static LoginUpdate ForTest(string root) { return new LoginUpdate(root); }
  internal static LoginUpdate DetectForTest(params string[] candidates) { return Detect(candidates); }
@@ -67,7 +75,7 @@ internal sealed class LoginUpdate {
   }
  }
 
- void ValidateRoot() {
+ internal void ValidateRoot() {
   using (var identity = WindowsIdentity.GetCurrent()) {
    if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
     throw new LoginUpdateException("更新登入版請使用原安裝帳號開啟 Choose.exe，請勿以管理員身分執行。");
@@ -217,17 +225,20 @@ internal sealed class LoginUpdate {
   NamedPipeServerStream pipe = null;
   string reason = "無法寫入更新進度紀錄。請檢查磁碟空間與資料夾權限。";
   try {
+   Report("正在解壓並核對新版");
    RecordStep(record, Phase.Prepared);
    reason = "無法解壓或核對新版。請重新解壓縮完整更新包。";
    LoginUpdateFiles.CreateDirectoryNew(stage);
    payload.Extract(stage);
    RecordStep(record, Phase.Staged);
+   Report("正在備份設定與收件紀錄");
    reason = "無法備份或核對設定。請結束小幫手並檢查磁碟空間。";
    LoginUpdateFiles.CreateDirectoryNew(backup);
    var copied = LoginUpdateFiles.Scan(data, true, backup);
    if (!copied.Entries.SequenceEqual(LoginUpdateFiles.Scan(backup, true).Entries))
     throw new InvalidDataException();
    RecordStep(record, Phase.BackedUp);
+   Report("正在更換登入版程式");
    reason = "無法換名程式資料夾。請結束小幫手，並關閉正在使用程式檔案的其他視窗。";
    if (LoginUpdateFiles.StillInUse(runtime)) throw new LoginUpdateException(LoginUpdateFiles.RunningMessage + "。");
    Checkpoint("BeforeParking");
@@ -246,6 +257,7 @@ internal sealed class LoginUpdate {
    LoginUpdateFiles.Move(stage, runtime);
    Checkpoint("StageMoved");
    RecordStep(record, Phase.NewPlaced);
+   Report("正在等新版後台確認就緒");
    reason = "新版後台無法啟動或未在時限內確認就緒。請保留備份並聯絡管理員。";
    pipe = ReadinessPipe(record);
    RecordStep(record, Phase.Launching);
@@ -264,6 +276,7 @@ internal sealed class LoginUpdate {
    if (ex is LoginUpdateException) reason = ex.Message;
    if (pipe != null) { pipe.Dispose(); pipe = null; }
    try {
+    Report("更新未完成，正在還原舊版");
     StopOwnChild(child);
     var saved = ReadRecord();
     if (saved == null || saved.Id != record.Id) throw new LoginUpdateException(reason);
@@ -276,6 +289,19 @@ internal sealed class LoginUpdate {
    if (pipe != null) pipe.Dispose();
    if (child != null) child.Dispose();
   }
+ }
+
+ void Report(string step) { if (Progress != null) Progress(step); }
+
+ internal string OpenCurrent() {
+  return Exclusive(() => {
+   string version = CurrentVersion();
+   var record = ReadRecord();
+   if (record != null && record.Step != Phase.Completed && record.Step != Phase.RolledBack)
+    throw new LoginUpdateException("上次更新尚未完成，請用開始功能表的登入版捷徑復原。");
+   using (Start("")) {}
+   return version;
+  });
  }
 
  internal Result Recover() {

@@ -11,6 +11,13 @@ $loginHash='fixture'
 $notice='使用前須知.txt'
 $guide='LINE拍照收件小幫手_教學.pdf'
 $docs=@('LICENSE','LICENSE-SCOPE.md','LICENSE-MIT.txt','NOTICE','THIRD-PARTY.md',$notice)
+$csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$common=@('/nologo','/codepage:65001','/platform:x64','/optimize+','/reference:System.IO.Compression.dll','/reference:System.Web.Extensions.dll',"/win32icon:$repo\photo-inbox\assets\app.ico","$Work\Pins.cs","$PSScriptRoot\Choose.cs","$PSScriptRoot\LoginUpdate.cs","$PSScriptRoot\LoginUpdateFiles.cs")
+function Write-Pins {
+  if($version -cnotmatch '\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z' -or $version.Length -gt 96){throw 'Invalid chooser version.'}
+  $pins='internal static class ModePins {internal const string Version="'+$version+'",SystemFile="'+$systemFile+'",SystemHash="'+$systemHash+'",LoginHash="'+$loginHash+'";}'
+  [IO.File]::WriteAllText("$Work/Pins.cs",$pins)
+}
 if($Service){
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $Bundle=(New-Item -ItemType Directory -Path $Bundle -ErrorAction Stop).FullName
@@ -34,6 +41,11 @@ if($Service){
   if($package.photoInboxLayout -or $systemFile -ne "LINEPhotoInbox-$version-Setup.exe"){throw 'version or layout'}
   $package | Add-Member -Name main -MemberType NoteProperty -Value 'photo-inbox/desktop/main.mjs' -Force
   $package | Add-Member -Name photoInboxLogin -MemberType NoteProperty -Value $true
+  Write-Pins
+  & $csc /target:winexe /main:LoginOnlineUpdate "/out:$runtime\LoginUpdate.exe" @common "$PSScriptRoot\LoginOnlineUpdate.cs"
+  if($LASTEXITCODE){throw 'login update helper compile failed'}
+  $helperHash=(Get-FileHash -LiteralPath "$runtime/LoginUpdate.exe").Hash.ToLowerInvariant()
+  $package | Add-Member -Name loginUpdateSha256 -MemberType NoteProperty -Value $helperHash
   [IO.File]::WriteAllText("$app/package.json",($package|ConvertTo-Json -Depth 24),[Text.UTF8Encoding]::new($false))
   $tutorial=(New-Item -ItemType Directory "$app/docs/photo-inbox/tutorial").FullName
   Copy-Item -LiteralPath "$src/$guide" -Destination $tutorial
@@ -45,12 +57,18 @@ if($Service){
   Copy-Item -LiteralPath "$Bundle/$notice" -Destination "$app/photo-inbox/installer/$notice" -Force
   [IO.Compression.ZipFile]::CreateFromDirectory($staging,"$Bundle/Login.zip",[IO.Compression.CompressionLevel]::Optimal,$false)
   $loginHash=(Get-FileHash "$Bundle/Login.zip").Hash
+  $releaseFile="LINEPhotoInbox-$version-Login.zip"
+  [IO.File]::Copy("$Bundle/Login.zip","$Bundle/$releaseFile",$false)
+  $tree=@(Get-ChildItem -LiteralPath $runtime -Recurse -Force)
+  $expanded=($tree | Where-Object {!$_.PSIsContainer} | Measure-Object -Property Length -Sum).Sum
+  $receipt=[ordered]@{kind='login';version=$version;filename=$releaseFile;size=(Get-Item -LiteralPath "$Bundle/$releaseFile").Length;sha256=$loginHash.ToLowerInvariant();expandedBytes=[long]$expanded;entries=$tree.Count+1}
+  [IO.File]::WriteAllText("$Bundle/login-build-$version.json",($receipt|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 }
-if($version -cnotmatch '\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z' -or $version.Length -gt 96){throw 'Invalid chooser version.'}
-$pins='internal static class ModePins {internal const string Version="'+$version+'",SystemFile="'+$systemFile+'",SystemHash="'+$systemHash+'",LoginHash="'+$loginHash+'";}'
-[IO.File]::WriteAllText("$Work/Pins.cs",$pins)
-$csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$common=@('/nologo','/codepage:65001','/platform:x64','/optimize+','/reference:System.IO.Compression.dll','/reference:System.Web.Extensions.dll',"/win32icon:$repo\photo-inbox\assets\app.ico","$Work\Pins.cs","$PSScriptRoot\Choose.cs","$PSScriptRoot\LoginUpdate.cs","$PSScriptRoot\LoginUpdateFiles.cs")
+Write-Pins
+if(!$Service){
+  & $csc /target:winexe /main:LoginOnlineUpdate "/out:$Work\LoginUpdate.exe" @common "$PSScriptRoot\LoginOnlineUpdate.cs"
+  if($LASTEXITCODE){throw 'login update helper compile failed'}
+}
 & $csc /target:exe /main:ModeTests "/out:$Work\Verify.exe" @common "$PSScriptRoot\Verify.cs"
 if($LASTEXITCODE){throw 'verification compile failed'}
 if($Service){
@@ -67,10 +85,10 @@ if($Service){
     if(!($licenses|Where-Object Name -Like $pattern)){throw "Missing third-party license: $pattern"}
   }
   $licensePaths=@($licenses|ForEach-Object {'third-party/'+$_.FullName.Substring("$app\third-party\".Length).Replace('\','/')})
-  foreach($file in ($docs+$licensePaths+@($guide,'Login.zip','Choose.exe',$systemFile))){
+  foreach($file in ($docs+$licensePaths+@($guide,'Login.zip','Choose.exe',$systemFile,$releaseFile,"login-build-$version.json"))){
     if(!(Test-Path -LiteralPath "$Bundle/$file" -PathType Leaf)){throw "Missing bundle file: $file"}
   }
-  $required=@('Runtime/Inbox.exe','Runtime/cloudflared.exe','Runtime/resources/app/package.json',
+  $required=@('Runtime/Inbox.exe','Runtime/LoginUpdate.exe','Runtime/cloudflared.exe','Runtime/resources/app/package.json',
     'Runtime/resources/app/photo-inbox/desktop/main.mjs','Runtime/resources/app/photo-inbox/desktop/login-update-ready.mjs',
     'Runtime/resources/app/photo-inbox/desktop/index.html','Runtime/resources/app/photo-inbox/desktop/preload.cjs',
     'Runtime/resources/app/photo-inbox/version.mjs',"Runtime/resources/app/photo-inbox/installer/$notice",

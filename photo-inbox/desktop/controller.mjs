@@ -123,5 +123,5 @@ export function createController({service,folder,dialogs={},openFile=async file=
    }
   }
  }
- return {invoke,async shutdown(){await importer.shutdown();await scan?.task;}};
+ return {invoke,resumeImports:()=>importer.resume(),async shutdown(){await importer.shutdown();await scan?.task;}};
 }
