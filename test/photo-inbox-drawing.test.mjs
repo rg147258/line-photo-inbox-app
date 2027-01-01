@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac, createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, readdir, rename, stat, symlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, readdir, realpath, rename, stat, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
@@ -9,11 +9,13 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {createPhotoService} from '../photo-inbox/service.mjs';
 import {createController} from '../photo-inbox/desktop/controller.mjs';
-import {drawingDate, openDrawing, prepareDrawingRoot, scanDrawingCatalog, searchDrawings} from '../photo-inbox/drawing-catalog.mjs';
-import {runDrawingWorker} from '../photo-inbox/drawing-query.mjs';
+import {drawingDate, openDrawing, parseDrawingName, prepareDrawingRoot, scanDrawingCatalog, searchDrawings} from '../photo-inbox/drawing-catalog.mjs';
+import * as drawingQuery from '../photo-inbox/drawing-query.mjs';
+import {drawingSettings} from '../photo-inbox/desktop/drawing-view.mjs';
 import {installedChineseFonts, watermarkFont} from '../photo-inbox/watermark-font.mjs';
 import {syntheticDrawing} from './fixtures/synthetic-drawing.mjs';
 
+const {runDrawingWorker} = drawingQuery;
 const secret = 'synthetic-drawing-webhook-secret', accountId = 'synthetic-official-account';
 const alice = 'U' + 'a'.repeat(32), bob = 'U' + 'b'.repeat(32), editor = 'U' + 'c'.repeat(32), newcomer = 'U' + 'd'.repeat(32);
 const first = '雲杉示範工地', second = '銀杏示範工地', category = '結構圖';
@@ -137,6 +139,112 @@ test('§8-02 中文樓層、阿拉伯數字、AND 關鍵字及 B4 歧義', async
   }
   assert.equal(searchDrawings(drawings, '地下４層 屋頂').length, 0);
   assert.deepEqual(searchDrawings(drawings, 'B4').map(row => row.number), ['B4', 'S202']);
+});
+
+const floorFiles = [
+  'A301 三樓平面圖.pdf', 'A302 3F剖面圖.pdf', 'A303 地下參層平面圖.pdf', 'A304 B3F剖面圖.pdf',
+  'A305 十二層至十三層結構平面圖.pdf', 'A306 二十三層平面圖.pdf', 'A307 十一層平面圖.pdf',
+  'A308 一樓配置圖.pdf', 'B3 地樑剖面圖.pdf', 'F301 GFRC外牆圖.pdf', 'A309 二至五層平面圖.pdf',
+  'A310 R3F2接頭圖.pdf', 'B3F 屋頂詳圖.pdf', 'A311 地下5F平面圖.pdf'
+];
+const floorCases = [
+  ...['3層', '3樓', '三樓', '參樓', '3F', '3f', '３Ｆ', '三層'].map(input =>
+    [input, ['A301', 'A302', 'A303', 'A304', 'B3F']]),
+  ['13層', ['A305']], ['B3', ['A303', 'A304', 'B3', 'B3F']], ['B3F', ['A303', 'A304', 'B3F']],
+  ...['地下3樓', '地下三層', '地下參層'].map(input => [input, ['A303', 'A304', 'B3F']]),
+  ['一層', ['A308']], ['F301', ['F301']], ['3樓 平面', ['A301', 'A303']], ['', []],
+  ['GFRC', ['F301']], ['R3F2', ['A310']], ['B3 平面', ['A303']], ['B5', ['A311']],
+  ['地下1樓', []], ['4層', []]
+];
+
+test('LPI-57 樓層寫法互通且完整比對，保留完全相符的圖號', async t => {
+  const drawings = {rows: floorFiles.map(filename => ({files: [{filename, ...parseDrawingName(filename)}]}))};
+  for (const [input, numbers] of floorCases) {
+    await t.test(input || '空字串', () => {
+      assert.deepEqual(searchDrawings(drawings, input).map(file => file.number), numbers);
+    });
+  }
+});
+
+test('LPI-57 LINE 文字入口回覆相符的圖面和查無結果', async t => {
+  const f = await fixture(t);
+  await f.setup();
+  for (const index of [0, 1, 4]) await f.file([first, category, floorFiles[index]]);
+  await f.scan();
+  await f.grant(alice, first);
+  await f.index();
+  assert.equal(content(await f.send('text', '3樓')),
+    '找到 2 筆，請選編號。\n1. A301 三樓平面圖.pdf\n2. A302 3F剖面圖.pdf');
+  assert.equal(content(await f.send('text', '99樓')), '沒找到，請換關鍵字或重選圖類。');
+});
+
+test('LPI-57 檔名開頭就是樓層時仍查得到，也不混入相近樓層', () => {
+  const files = ['B3F 平面圖.pdf', 'A1-3F 平面圖.pdf', 'A7 3FL 詳圖.pdf', 'A8 13F平面圖.pdf', 'B301 詳圖.pdf'];
+  const category = {rows: files.map(filename => ({files: [{...parseDrawingName(filename), filename}]}))};
+  const found = query => searchDrawings(category, query).map(file => file.filename);
+  for (const query of ['B3', 'B3F', '地下三層']) assert.deepEqual(found(query), ['B3F 平面圖.pdf'], query);
+  for (const query of ['3F', '3樓', '三層']) {
+    assert.deepEqual(found(query), ['B3F 平面圖.pdf', 'A1-3F 平面圖.pdf', 'A7 3FL 詳圖.pdf'], query);
+  }
+  assert.deepEqual(found('13樓'), ['A8 13F平面圖.pdf']);
+});
+
+test('LPI-57 OneDrive 根目錄比對大小寫及路徑邊界，也比對資料夾名稱', () => {
+  const {isOneDrivePath} = drawingQuery;
+  const roots = {
+    OneDrive: 'Q:\\Sync',
+    OneDriveConsumer: 'Q:\\Personal',
+    OneDriveCommercial: 'Q:\\Work Cloud'
+  };
+  assert.equal(isOneDrivePath('q:/SYNC/Documents', roots), true);
+  assert.equal(isOneDrivePath('Q:\\Personal', roots), true);
+  assert.equal(isOneDrivePath('Q:\\Work Cloud\\Docs', roots), true);
+  assert.equal(isOneDrivePath('Q:\\SyncX\\Docs', roots), false);
+  assert.equal(isOneDrivePath('Q:\\Local\\OneDrive\\Docs', roots), true);
+  assert.equal(isOneDrivePath('Q:\\OneDrive - Nimbus\\Docs', {OneDrive: 'Q:\\Sync'}), true);
+  assert.equal(isOneDrivePath('Q:\\Local\\onedrive\\Docs', {}), true);
+  assert.equal(isOneDrivePath('Q:\\OneDrive - Nimbus\\Docs', {}), true);
+  assert.equal(isOneDrivePath('Q:\\OneDriveX\\Docs', {}), false);
+});
+
+test('LPI-57 首次開啟遇到 OneDrive 時卡片提示且不建資料夾，改選本機後可開啟', async t => {
+  const f = await fixture(t);
+  const cloud = path.join(f.root, 'Nimbus Cloud');
+  const documents = path.join(cloud, 'Documents');
+  await mkdir(documents, {recursive: true});
+  const options = {documents, oneDriveEnv: {OneDriveCommercial: cloud}};
+  const render = state => drawingSettings(state, String, String, label => `<button>${label}</button>`);
+  const toggle = enabled => f.controller.invoke('drawing.configure', {...options, enabled});
+  const blocked = await toggle(true);
+  assert.equal(blocked.enabled, false);
+  assert.equal(blocked.folder, '');
+  assert.deepEqual(await readdir(documents), []);
+  assert.match(render(blocked), /role="alert">[^<]*請先按「選擇圖說資料夾」改選本機位置/);
+  const chosen = await f.controller.invoke('drawing.configure', {folder: f.documents, ...options});
+  assert.equal(chosen.enabled, false);
+  assert.equal(chosen.error, '');
+  const enabled = await toggle(true);
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.folder, await realpath(f.documents));
+  assert.deepEqual(await readdir(documents), []);
+});
+
+test('LPI-57 允許使用者自行選 OneDrive，開關後卡片持續顯示提示', async t => {
+  const f = await fixture(t);
+  const cloud = path.join(f.root, 'Nimbus Cloud');
+  await mkdir(cloud);
+  const oneDriveEnv = {OneDriveConsumer: cloud};
+  const chosen = await f.controller.invoke('drawing.configure', {folder: cloud, oneDriveEnv});
+  const warning = /這個位置會同步到 OneDrive，圖說會上傳雲端。/;
+  const render = state => drawingSettings(state, String, String, label => label);
+  assert.equal(chosen.enabled, false);
+  assert.match(render(chosen), warning);
+  const enabled = await f.controller.invoke('drawing.configure', {enabled: true});
+  assert.equal(enabled.enabled, true);
+  assert.match(render(enabled), warning);
+  const disabled = await f.controller.invoke('drawing.configure', {enabled: false});
+  assert.match(render(disabled), warning);
+  assert.match(render(await f.controller.invoke('drawing.status')), warning);
 });
 
 test('§8-03 同日同號保留全部，回覆完整檔名且每頁 6 個', async t => {

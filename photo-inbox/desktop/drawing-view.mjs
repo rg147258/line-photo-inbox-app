@@ -6,6 +6,7 @@ export function drawingSettings(state, esc, date, button) {
     <div class="row"><strong>${state.enabled ? '已開啟' : '已關閉'}</strong>${button(state.enabled ? '關閉圖面查詢' : '開啟圖面查詢','drawing.toggle',state.enabled ? '' : 'primary')}</div>
     <p class="path">${esc(state.folder || '預設位置為 Windows「文件」下的 LINE圖說資料')}</p>
     <div class="row">${button('選擇圖說資料夾','drawing.choose')}</div>
+    ${state.oneDrive ? '<p class="alert">這個位置會同步到 OneDrive，圖說會上傳雲端。</p>' : ''}
     ${state.enabled ? `<p class="hint">管理者放入 PDF 後按「重新掃描」。在使用者核准頁指定案場，使用者即可在 LINE 一對一輸入「查圖面」。</p>
     <label>案場名稱 <input id="drawing-site-name" maxlength="80" placeholder="例如 雲杉示範工地"></label>
     <div class="row">${button('新增案場','drawing.add')}${button(state.scanning ? '正在掃描…' : '重新掃描','drawing.scan')}</div>
