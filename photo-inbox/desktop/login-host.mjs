@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 import {createLineAdapter} from '../transport.mjs';
+import {guardReceiptDestination} from '../installer/client.mjs';
 import {createPhotoService} from '../service.mjs';
 import {managedLine,safeChild,snapshot,validId} from './channel-guard.mjs';
 
@@ -56,6 +57,7 @@ export function createLoginSession({root,folder,destination,storage,confirm,
  let running=false,busy=false,changed=false,stopped=fs.existsSync(hold),pending,retry,problem='';
  const runtime=path.join(root,'Runtime');
  const service=makeService({appData:folder,destination,assertReceipt,allowInvalidDestination:true,
+  assertDrawingRoot:target=>guardReceiptDestination(target,runtime),
   accepting:()=>running&&!stopped,allowNetwork:false,...(saved?{
    channelSecret:saved.secret,accountId:saved.account,line:{...line,updateWebhook:guard.updateWebhook},
    tunnelFetcher:fetch,spawn:(_,args,options)=>{

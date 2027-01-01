@@ -6,8 +6,8 @@ import {mkdir,readFile,writeFile,cp,readdir,stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {writePayloadPackage} from './payload-version.mjs';
-import {copyVerifiedLicenses} from './verify-licenses.mjs';
-import {includeProductFile,verifyExpandedPayload} from './verify-payload.mjs';
+import {copyVerifiedLicenses,verifyPdfiumDistribution} from './verify-licenses.mjs';
+import {includeProductFile,verifyExpandedPayload,pdfiumPayloadFiles} from './verify-payload.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const repo=path.resolve(here,'../..');
@@ -82,6 +82,8 @@ const lock=JSON.parse(await readFile(path.join(repo,'package-lock.json'),'utf8')
 // 以安裝包實際寫入的產品資訊核對授權，保留各安裝模式的版本欄位。
 const product=JSON.parse(await readFile(path.join(app,'package.json'),'utf8'));
 await copyVerifiedLicenses({repo,payload,product,lock,nodeVersion,cloudVersion});
+await verifyPdfiumDistribution({app:repo,product,lock});
+await cp(path.join(repo,'THIRD-PARTY.md'),path.join(payload,'THIRD-PARTY.md'));
 for(const [relative,meta] of Object.entries(lock.packages)){
  if(!relative.startsWith('node_modules/')||meta.dev)continue;
  const src=path.join(repo,relative);try{await stat(src);}catch{if(meta.optional)continue;throw Error('DEPENDENCY_MISSING');}
@@ -106,11 +108,12 @@ await run(zipper,['--unzip',archive,expanded]);
 const verified=await verifyExpandedPayload({source:sourceRoot,expanded,manifest,required:[
  'ServiceHost.exe','node.exe','cloudflared.exe','electron/electron.exe','electron/LICENSE','electron/LICENSES.chromium.html',
  'LICENSE','LICENSE-SCOPE.md','third-party/node-v'+nodeVersion+'-LICENSE.txt','third-party/cloudflared-'+cloudVersion+'-LICENSE.txt',
- 'app/package.json','build-provenance.json','使用前須知.txt',tutorialName,
+ 'app/package.json','build-provenance.json','THIRD-PARTY.md','使用前須知.txt',tutorialName,...pdfiumPayloadFiles,
  ...['core.mjs','service.mjs','version.mjs','naming.mjs','watermark.mjs','desktop/main.mjs','desktop/ui.js',
      'installer/runtime.mjs','installer/independent.mjs','installer/client.mjs','installer/release-check.mjs',
      'installer/release-download.mjs','installer/release-install.mjs'].map(name=>'app/photo-inbox/'+name)
 ]});
+await verifyPdfiumDistribution({app:path.join(expanded,'app'),product,lock});
 console.log('VERIFIED_PAYLOAD',verified);
 const buildVersion=independent?version+'-D':version;
 const exe=path.join(output,`LINEPhotoInbox-${buildVersion}-Setup.exe`);

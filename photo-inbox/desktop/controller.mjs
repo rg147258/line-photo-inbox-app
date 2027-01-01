@@ -10,12 +10,12 @@ import {PRODUCT_VERSION} from '../version.mjs';
 import {defaultTemplate} from '../settings.mjs';
 import {createFolderImporter} from '../folder-import.mjs';
 
-export const operations=Object.freeze(['state','receipts.list','destination.recheck','destination.open','richMenu.rebuild','webhook.reconfigure','user.save','group.save','settings.preview','settings.save','folder.choose','credentials.save','template.save','template.new','template.clone','template.delete','template.default','template.import','template.export','logo.choose','preview','file.open','file.location','errors.export','transfer.template.export','transfer.template.import','transfer.errors','import.scan','import.preview','import.start','import.status','import.cancel','import.retry','import.history']);
+export const operations=Object.freeze(['state','receipts.list','destination.recheck','destination.open','richMenu.rebuild','webhook.reconfigure','user.save','drawing.configure','drawing.add','drawing.scan','drawing.status','drawing.grant','group.save','settings.preview','settings.save','folder.choose','credentials.save','template.save','template.new','template.clone','template.delete','template.default','template.import','template.export','logo.choose','preview','file.open','file.location','errors.export','transfer.template.export','transfer.template.import','transfer.errors','import.scan','import.preview','import.start','import.status','import.cancel','import.retry','import.history']);
 const bounded=(s,max=200)=>{if(typeof s!=='string'||!s.trim()||s.length>max)throw Error('文字長度不正確');return s;};
 const receipt=row=>({id:row.id,received:row.received,kind:row.kind,source:row.source,scope:row.scope,status:row.status,error:row.error,original_path:row.original_path,watermark_path:row.watermark_path,reply_status:row.reply_status,reason:row.reason,destination_actual:row.destination_actual,destination_reason:row.destination_reason,retryable:['failed','watermark_failed'].includes(row.status)});
 // Main process supplies all privileged IO; no renderer-provided filename or command is executed.
 export function createController({service,folder,dialogs={},openFile=async file=>file,revealFile=openFile,credentials={status:async()=>({stored:false,connected:false})},version=PRODUCT_VERSION,remote=false,protectedRoots=[],assertReceipt,moveWithoutReplace}) {
- const {core}=service,s=core.settings;
+ const {core,drawings}=service,s=core.settings;
  const importer=createFolderImporter({db:core.db,getDestination:()=>s.getGlobal().destination,
   protectedRoots:[folder,...protectedRoots],assertReceipt,moveWithoutReplace,preferReceipts:core.waitForIdle,
   availableLedgerBytes:()=>{const quota=core.quota();return quota.limit-quota.used;},
@@ -35,7 +35,7 @@ export function createController({service,folder,dialogs={},openFile=async file=
   const errorWhere="e.account=? AND (e.error IS NOT NULL OR c.reason IS NOT NULL OR e.reply_status NOT IN ('sent','not_attempted'))",errorJoin=' FROM inbox_events e LEFT JOIN inbox_destination_changes c ON c.account=e.account AND c.id=e.id ';
   const errorCount=core.db.prepare('SELECT COUNT(*) AS total'+errorJoin+'WHERE '+errorWhere).get('local').total;
   const recentErrors=core.db.prepare('SELECT e.id,e.received,e.kind,e.source,e.status,e.error,e.reply_status,e.reason,c.actual_root AS destination_actual,c.reason AS destination_reason'+errorJoin+'WHERE '+errorWhere+' ORDER BY e.received DESC,e.rowid DESC LIMIT 5').all('local').map(r=>receipt({...r,scope:core.getGroup(r.source)?'group':'user'}));
-  return {version,status:{...service.status(),running:remote},errorCount,recentErrors,users:core.db.prepare('SELECT id,name,state FROM inbox_people WHERE account=?').all('local').map(u=>({...u,nameMode:core.nameMode(u.id),preferences:s.getPreferences('local',u.id),effective:s.resolveSnapshot('local',u.id)})),groups:core.db.prepare('SELECT id,name,enabled,joined,notice FROM inbox_groups WHERE account=?').all('local'),global:s.getGlobal(),templates:s.listTemplates(),fieldDefaults:defaultTemplate().fields,fonts,credentials:await credentials.status()};
+  return {version,status:{...service.status(),running:remote},errorCount,recentErrors,users:core.db.prepare('SELECT id,name,state FROM inbox_people WHERE account=?').all('local').map(u=>({...u,drawingSites:drawings?.grants(u.id)??[],nameMode:core.nameMode(u.id),preferences:s.getPreferences('local',u.id),effective:s.resolveSnapshot('local',u.id)})),drawing:drawings?.status(),groups:core.db.prepare('SELECT id,name,enabled,joined,notice FROM inbox_groups WHERE account=?').all('local'),global:s.getGlobal(),templates:s.listTemplates(),fieldDefaults:defaultTemplate().fields,fonts,credentials:await credentials.status()};
  }
  function validate(t){
   if(!t||typeof t!=='object'||JSON.stringify(t).length>15000000||!Array.isArray(t.fields)||t.fields.length>40)throw Error('樣板過大或格式不正確');
@@ -83,10 +83,17 @@ export function createController({service,folder,dialogs={},openFile=async file=
    case 'destination.recheck':core.checkDestination();await core.drain();return state();
    case 'destination.open':return s.getGlobal().destination;
    case 'user.save':if(!core.getUser(bounded(p.id)))throw Error('使用者不存在');{
+    if(p.state==='approved'&&core.getUser(p.id).state!=='approved')drawings?.resetGrants(p.id);
     const result=core.setUser(p.id,{name:p.nameMode==='line'?undefined:bounded(p.name),state:p.state,nameMode:p.nameMode});
+    if(result.state!=='approved')drawings?.resetGrants(p.id);
     if(p.nameMode==='line')await core.refreshName(p.id);
     return result;
    }
+   case 'drawing.configure':return drawings.configure(p);
+   case 'drawing.add':await drawings.addSite(p.name);return drawings.status();
+   case 'drawing.scan':return drawings.startScan();
+   case 'drawing.status':return drawings.status();
+   case 'drawing.grant':drawings.setGrants(bounded(p.id),p.sites);return true;
    case 'group.save':return core.setGroup(bounded(p.id),{name:bounded(p.name),enabled:p.enabled===true});
    case 'folder.choose':return dialogs.folder();
    case 'settings.preview':return settingsPreview(p);

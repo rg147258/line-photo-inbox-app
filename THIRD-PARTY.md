@@ -16,6 +16,7 @@
 
 | 名稱 | 版本 | 套件宣告 | 發行前的核對點 |
 | --- | --- | --- | --- |
+| @hyzyla/pdfium | 3.0.1 | MIT | 套件內的 `LICENSE.md` 和 `THIRD_PARTY_NOTICES.md` 隨包放在 `app/node_modules/@hyzyla/pdfium/`。後者涵蓋 PDFium 與 WASM 內含的第三方授權。 |
 | @napi-rs/canvas | 1.2.1 | MIT | 套件內的 `LICENSE` |
 | @napi-rs/canvas-win32-x64-msvc | 1.2.1 | MIT | [補充聲明 01、附錄 A](LICENSE-SCOPE.md#第三方套件補充聲明) |
 | base64-js | 1.5.1 | MIT | 套件內的 `LICENSE` |
