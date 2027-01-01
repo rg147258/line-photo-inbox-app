@@ -4,18 +4,27 @@ import path from 'node:path';
 import {syntheticImages} from '../generate-watermark-evidence.mjs';
 export async function verificationLine(folder){
  await syntheticImages(path.join(folder,'samples'));
- const calls=[],menus=[];let infoCalls=0,image=null,current=null;
+ const calls=[],menus=[],images=new Map();let infoCalls=0,sequence=0,current=null;
  const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
  const fetcher=async(url,options={})=>{
   const u=new URL(url),method=options.method||'GET';calls.push({path:u.pathname,method});
   if(u.pathname==='/v2/bot/info')return ++infoCalls===1?json({},401):json({userId:'U'+'1'.repeat(32),basicId:'@synthetic'});
   if(u.pathname==='/v2/bot/richmenu/list')return json({richmenus:menus});
-  if(u.pathname==='/v2/bot/richmenu'&&method==='POST'){const menu={...JSON.parse(options.body),richMenuId:'richmenu-synthetic-buttons'};menus.push(menu);return json({richMenuId:menu.richMenuId});}
+  if(u.pathname==='/v2/bot/richmenu'&&method==='POST'){const menu={...JSON.parse(options.body),richMenuId:'richmenu-synthetic-buttons-'+(++sequence)};menus.push(menu);return json({richMenuId:menu.richMenuId});}
   if(u.pathname==='/v2/bot/user/all/richmenu'&&method==='GET')return current?json({richMenuId:current}):json({},404);
   if(u.pathname.startsWith('/v2/bot/user/all/richmenu/')&&method==='POST'){current=u.pathname.split('/').at(-1);return json({});}
-  if(u.pathname==='/v2/bot/richmenu/richmenu-synthetic-buttons/content'){
-   if(method==='POST'){image=Buffer.from(options.body);return json({});}
+  const content=/^\/v2\/bot\/richmenu\/(richmenu-synthetic-buttons-\d+)\/content$/.exec(u.pathname);
+  if(content){
+   const id=content[1];
+   if(method==='POST'){images.set(id,Buffer.from(options.body));return json({});}
+   const image=images.get(id);
    return image?new Response(image,{headers:{'content-type':'image/png'}}):json({},404);
+  }
+  if(method==='DELETE'&&u.pathname.startsWith('/v2/bot/richmenu/')){
+   const id=u.pathname.split('/').at(-1),index=menus.findIndex(menu=>menu.richMenuId===id);
+   if(index<0)return json({},404);
+   menus.splice(index,1);images.delete(id);if(current===id)current=null;
+   return json({});
   }
   if(/^\/v2\/bot\/message\/(?:999999|99\d{4})\/content$/.test(u.pathname))return new Response(await readFile(path.join(folder,'samples','landscape.png')),{headers:{'content-type':'image/png'}});
   if(u.pathname==='/v2/bot/message/reply')return json({});

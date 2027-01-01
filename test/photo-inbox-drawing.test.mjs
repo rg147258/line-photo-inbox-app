@@ -143,7 +143,7 @@ test('§8-02 中文樓層、阿拉伯數字、AND 關鍵字及 B4 歧義', async
 
 const floorFiles = [
   'A301 三樓平面圖.pdf', 'A302 3F剖面圖.pdf', 'A303 地下參層平面圖.pdf', 'A304 B3F剖面圖.pdf',
-  'A305 十二層至十三層結構平面圖.pdf', 'A306 二十三層平面圖.pdf', 'A307 十一層平面圖.pdf',
+  'A305 十三層夾層配置圖.pdf', 'A306 二十三層平面圖.pdf', 'A307 十一層平面圖.pdf',
   'A308 一樓配置圖.pdf', 'B3 地樑剖面圖.pdf', 'F301 GFRC外牆圖.pdf', 'A309 二至五層平面圖.pdf',
   'A310 R3F2接頭圖.pdf', 'B3F 屋頂詳圖.pdf', 'A311 地下5F平面圖.pdf'
 ];
@@ -175,6 +175,7 @@ test('LPI-57 LINE 文字入口回覆相符的圖面和查無結果', async t => 
   await f.index();
   assert.equal(content(await f.send('text', '3樓')),
     '找到 2 筆，請選編號。\n1. A301 三樓平面圖.pdf\n2. A302 3F剖面圖.pdf');
+  assert.match(content(await f.send('text', '13層')), /A305 十三層夾層配置圖/);
   assert.equal(content(await f.send('text', '99樓')), '沒找到，請換關鍵字或重選圖類。');
 });
 
@@ -672,6 +673,96 @@ test('§8-13 預設關不建目錄，保留原收件設定和三格選單', asyn
   assert.equal(f.service.core.records()[0].status, 'saved');
   assert.equal(f.replies.has(incoming.replyToken), false);
   assert.deepEqual(f.service.core.settings.getGlobal(), snapshot);
+});
+
+test('LPI-58 圖文選單和打字的查圖入口逐字相同，重送事件只回一次', async t => {
+  const f = await fixture(t);
+  await f.setup();
+  await f.file([first, category, 'S202 示範平面.pdf']);
+  await f.scan();
+  await f.grant(alice, first);
+  const typed = await f.send('text', '查圖面');
+  const clicked = f.event('postback', 'drawing:start');
+  const duplicate = {...clicked, replyToken: 'duplicate-drawing', deliveryContext: {isRedelivery: true}};
+  await f.post(clicked, duplicate);
+  await f.service.drawings.waitForIdle();
+  // Each entry creates a new session. Only its opaque action token may differ.
+  const visible = messages => JSON.stringify(messages).replace(/dq:[^:"]+:/g, 'dq:session:');
+  assert.ok(typed[0].contents);
+  assert.equal(visible(f.replies.get(clicked.replyToken)), visible(typed));
+  await f.post(duplicate);
+  await f.service.drawings.waitForIdle();
+  assert.equal(f.replies.has(duplicate.replyToken), false);
+});
+
+test('LPI-58 功能關閉時舊按鈕只回關閉提示，跨開關重送也只回一次', async t => {
+  const f = await fixture(t);
+  const clicked = f.event('postback', 'drawing:start');
+  await f.post(clicked, {...clicked, replyToken: 'duplicate-disabled'});
+  await f.service.core.drain();
+  await f.service.drawings.waitForIdle();
+  assert.equal(content(f.replies.get(clicked.replyToken)), '圖面查詢目前沒有開啟。');
+  assert.equal(f.replies.has('duplicate-disabled'), false);
+  await f.setup();
+  await f.post({...clicked, replyToken: 'duplicate-after-enable', deliveryContext: {isRedelivery: true}});
+  await f.service.drawings.waitForIdle();
+  assert.equal(f.replies.has('duplicate-after-enable'), false);
+});
+
+test('LPI-58 未核准及停用使用者的查圖按鈕沿用未開通提示', async t => {
+  const f = await fixture(t);
+  await f.setup();
+  f.service.core.setUser(bob, {state: 'disabled'});
+  for (const user of [newcomer, bob]) {
+    assert.equal(content(await f.send('postback', 'drawing:start', user)), '尚未開通，請找管理者');
+  }
+});
+
+test('LPI-58 已核准但未指定案場時，按鈕只請使用者找管理者設定案場', async t => {
+  const f = await fixture(t);
+  await f.setup();
+  await f.file([first, category, 'S202 示範平面.pdf']);
+  await f.scan();
+  assert.equal(content(await f.send('postback', 'drawing:start')), '請管理者設定案場');
+});
+
+test('LPI-58 拍照時查圖、查圖時拍照，都能收件並加浮水印', async t => {
+  const f = await fixture(t);
+  await f.setup();
+  await f.file([first, category, 'S202 示範平面.pdf']);
+  await f.scan();
+  await f.grant(alice, first);
+  async function savedImage(){
+    const photo = f.event('image', {});
+    await f.post(photo);
+    await f.service.core.drain();
+    const record = f.service.core.record(photo.webhookEventId);
+    assert.equal(record.status, 'saved');
+    assert.ok((await stat(record.original_path)).size > 0);
+    assert.ok((await stat(record.watermark_path)).size > 0);
+  }
+  await f.send('postback', 'photo:start');
+  assert.ok((await f.send('postback', 'drawing:start'))[0].contents);
+  await savedImage();
+  await f.send('postback', 'photo:start');
+  await savedImage();
+});
+
+test('LPI-58 開啟查圖時使用說明多一句，關閉時保留原文', async t => {
+  const f = await fixture(t);
+  const original = '按拍傳照片啟動模式，再按開啟相機。收到時間不代表拍攝時間；模式中轉傳與相簿照片也會加印。圖片連結 24 小時失效。連線不保證 24 小時不中斷。';
+  f.service.core.setUser(alice, {state: 'approved'});
+  async function help(){
+    const event = f.event('postback', 'help');
+    await f.post(event);
+    await f.service.core.drain();
+    return content(f.replies.get(event.replyToken));
+  }
+  assert.equal(await help(), original);
+  await f.setup();
+  assert.equal(await help(), original + '\n在 LINE 一對一按「查圖面」或輸入「查圖面」，即可查詢已開放的圖面。');
+  await f.controller.invoke('drawing.configure', {enabled: false});
+  assert.equal(await help(), original);
 });
 
 test('§8-15 1,000 個檔名及未辨識數量精確，含索引預先生成', async t => {

@@ -6,8 +6,38 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {verifyPdfiumDistribution} from '../photo-inbox/installer/verify-licenses.mjs';
 import {pdfiumPayloadFiles, verifyExpandedPayload} from '../photo-inbox/installer/verify-payload.mjs';
+import * as payload from '../photo-inbox/installer/verify-payload.mjs';
 
 const checksum = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('LPI-58 安裝清單包含兩張圖，四格圖列為必要檔案', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'lpi-menu-payload-'));
+  const source = path.join(parent, 'product'), expanded = path.join(parent, 'expanded');
+  const required = ['app/photo-inbox/assets/rich-menu.png', 'app/photo-inbox/assets/rich-menu-drawing.png'];
+  assert.deepEqual(payload.richMenuPayloadFiles, required);
+  await mkdir(path.join(source, 'assets'), {recursive: true});
+  await mkdir(path.join(expanded, 'app', 'photo-inbox', 'assets'), {recursive: true});
+  const manifest = {};
+  for (const file of required) {
+    const relative = 'assets/' + path.basename(file);
+    assert.ok(payload.includeProductFile(relative));
+    const bytes = await readFile(new URL('../photo-inbox/' + relative, import.meta.url));
+    await writeFile(path.join(source, relative), bytes);
+    await writeFile(path.join(expanded, file), bytes);
+    manifest[file] = checksum(bytes);
+  }
+  const manifestFile = path.join(expanded, 'payload-sha256.json');
+  await writeFile(manifestFile, JSON.stringify(manifest));
+  assert.equal(await verifyExpandedPayload({source, expanded, manifest, required}), 2);
+  // A self-consistent manifest that omitted the drawing asset must still fail.
+  const partial = path.join(parent, 'partial');
+  await mkdir(path.join(partial, path.dirname(required[0])), {recursive: true});
+  await cp(path.join(expanded, required[0]), path.join(partial, required[0]));
+  const incomplete = {[required[0]]: manifest[required[0]]};
+  await writeFile(path.join(partial, 'payload-sha256.json'), JSON.stringify(incomplete));
+  await assert.rejects(verifyExpandedPayload({source, expanded: partial, manifest: incomplete, required}),
+    /PAYLOAD_REQUIRED_FILE_MISSING: app\/photo-inbox\/assets\/rich-menu-drawing\.png/);
+});
 
 test('PDFium 安裝檢查接受本機 3.0.1 原檔，拒絕錯版與變造授權', async () => {
   const app = await mkdtemp(path.join(tmpdir(), 'lpi-pdfium-license-'));

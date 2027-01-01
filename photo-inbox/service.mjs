@@ -5,7 +5,7 @@ import path from 'node:path';
 import {createPhotoInbox} from './core.mjs';
 import {createLineAdapter,createPublicHandler,createImagePublisher} from './transport.mjs';
 import {createTunnelController} from './tunnel.mjs';
-import {createRichMenuManager} from './rich-menu.mjs';
+import {createRichMenuManager,richMenuForDrawings} from './rich-menu.mjs';
 import {sanitizeErrorExport} from './export-errors.mjs';
 import {createDrawingQuery} from './drawing-query.mjs';
 
@@ -16,7 +16,8 @@ export function createPhotoService(options){
  let baseUrl=publicBaseUrl,publisher;const line=options.line||createLineAdapter({accessToken,fetcher,allowNetwork});
  // LINE 的 bot userId 只用於驗證 webhook destination；資料持續寫入既有
  // local 分區，讓升級前的核准、群組、收件及設定不需搬表即可延續。
- const core=createPhotoInbox({...rest,accountId:storageAccountId,line,now,publisher:{publish:(...args)=>publisher.publish(...args)}});
+ const drawingEnabled=()=>drawings.enabled();
+ const core=createPhotoInbox({...rest,accountId:storageAccountId,line,now,drawingEnabled,publisher:{publish:(...args)=>publisher.publish(...args)}});
  publisher=createImagePublisher({db:core.db,now,baseUrl:()=>baseUrl,stagingDir:path.join(rest.appData,'staging','public-images')});
  const drawings=createDrawingQuery({core,appData:rest.appData,line,now,baseUrl:()=>baseUrl,accepting,assertDrawingRoot,worker:drawingWorker});
  let expectedAccountId=accountId??null,accountError=null,accountRefresh=null,nextAccountRefresh=0;
@@ -37,13 +38,13 @@ export function createPhotoService(options){
  const handler=createPublicHandler({channelSecret,now,accepting,authorizeDestination,ingest:events=>drawings.ingest(events,core.ingest),
   resolveImage:publisher.resolve,resolveDrawing:drawings.resolve});
  const tunnel=createTunnelController({line,spawn,allowNetwork,metricsFetcher:tunnelFetcher,retryDelays:tunnelRetryDelays,webhookRetryDelays,startupTimeoutMs:tunnelStartupTimeoutMs,setTimer:tunnelSetTimer,clearTimer:tunnelClearTimer,setStartupTimer:tunnelSetStartupTimer,clearStartupTimer:tunnelClearStartupTimer,setProbeTimer:tunnelSetProbeTimer,clearProbeTimer:tunnelClearProbeTimer,now,onBaseUrl:base=>{baseUrl=base;}});
- const menuManager=createRichMenuManager({db:core.db,line,imagePath:richMenuImagePath,loadImage:loadRichMenuImage,now});
+ const menuManager=createRichMenuManager({db:core.db,line,imagePath:richMenuImagePath,loadImage:loadRichMenuImage,drawingEnabled,now});
  let menuAttempted=false;
  const ensureRichMenu=()=>{if(!accepting())return Promise.resolve({state:'uncreated',reason:'背景服務正在更新，稍後再試'});menuAttempted=true;return menuManager.ensure();};
  let server=null,timer=null,nextPublicationCleanup=0;
- const richMenu={areas:[{label:'拍傳照片',data:'photo:start'},{label:'浮水印設定',data:'watermark:settings'},{label:'使用說明',data:'help'}]};
  async function start({port=0,quickTunnel=allowNetwork}={}){
   if(server)throw Error('核心已啟動');
+  menuAttempted=false;
   if(accepting())await ensureAccount();
   server=createServer(handler);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
@@ -66,5 +67,7 @@ export function createPhotoService(options){
  }
  function exportErrors(){const errors=core.records().filter(r=>r.error||r.destination_reason||!['sent','not_attempted'].includes(r.reply_status)).map(r=>({version:'photo-inbox-stage-1',id:createHash('sha256').update(r.id).digest('hex').slice(0,12),received:r.received,error:r.error,reply:r.reply_status,...(r.destination_reason?{destinationChange:r.destination_reason}:{})}));const menu=menuManager.status();if(menu.state==='failed')errors.push({version:'photo-inbox-stage-1',id:'rich-menu',received:menu.checkedAt,error:menu.code,stage:menu.stage});const connection=tunnel.status();if(connection.webhook==='failed')errors.push({version:'photo-inbox-stage-1',id:'webhook',received:now(),error:connection.error,stage:'WEBHOOK'});return errors.map(sanitizeErrorExport);}
  async function reconfigureWebhook(){await tunnel.retryWebhook();await refreshAccount();return tunnel.status();}
- return {core,drawings,start,stop,status,exportErrors,richMenu,ensureRichMenu,rebuildRichMenu:ensureRichMenu,reconfigureWebhook,handler,tunnel,publisher,async close(){await stop();await drawings.close();core.close();}};
+ return {core,drawings,start,stop,status,exportErrors,
+  get richMenu(){return {areas:richMenuForDrawings(drawingEnabled()).areas.map(({action:{label,data}})=>({label,data}))};},
+  ensureRichMenu,rebuildRichMenu:ensureRichMenu,reconfigureWebhook,handler,tunnel,publisher,async close(){await stop();await drawings.close();core.close();}};
 }

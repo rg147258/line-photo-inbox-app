@@ -4,6 +4,7 @@ import {Worker} from 'node:worker_threads';
 import {randomBytes} from 'node:crypto';
 import {createTemporaryLinks, PUBLIC_TTL} from './transport.mjs';
 import {openDrawingStore} from './drawing-store.mjs';
+import {drawingEntryData,drawingDisabledReply} from './rich-menu.mjs';
 import {drawingCountLabel, localDrawingPath, prepareDrawingRoot, createDrawingSite, openDrawing, searchDrawings} from './drawing-catalog.mjs';
 
 const inactivity = 10 * 60000;
@@ -521,7 +522,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
         messages = [text(failed)];
       }
       if (!accepting() || elapsed() >= replyLimit) return;
-      if (action !== 'expired' && !config.enabled) messages = [text(failed)];
+      if (action !== 'expired' && !config.enabled) messages = [text(action === 'start' ? drawingDisabledReply : failed)];
       else if (action !== 'expired' && !permission(user)) messages = [text(approvedOnly)];
       else if (action !== 'expired' && !allowedSites(user).length) messages = [text(noSites)];
       else if (action !== 'end' && flow?.site && !canOpen(user, flow.site)) messages = [text(denied)];
@@ -544,18 +545,19 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
       }
       let claimed = false;
       try {
-        if (store.seen(id)) continue;
-        if (event.deliveryContext?.isRedelivery && core.record(id)) continue;
+        if (store?.seen(id)) continue;
         const query = event.type === 'message' && event.message?.type === 'text' && typeof event.message.text === 'string' ? event.message.text.trim() : null;
-        const button = event.type === 'postback' && typeof event.postback?.data === 'string' && event.postback.data.startsWith('dq:') ? event.postback.data.split(':') : null;
-        const start = config.enabled && query === entryWord;
+        const data = event.type === 'postback' && typeof event.postback?.data === 'string' ? event.postback.data : '';
+        const button = data.startsWith('dq:') ? data.split(':') : null;
+        const start = config.enabled && (query === entryWord || data === drawingEntryData);
+        if ((start || event.deliveryContext?.isRedelivery) && core.record(id)) continue;
         const current = flows.get(user);
         if (!start && !button && !(config.enabled && current && query !== null)) {
           receipts.push(event);
           continue;
         }
         const received = now();
-        if (query !== null && current && received >= current.expires) {
+        if (!start && query !== null && current && received >= current.expires) {
           receipts.push(event);
           current.pending = undefined;
           flows.delete(user);
@@ -607,7 +609,7 @@ export function createDrawingQuery({core, appData, line, now, baseUrl, assertDra
       throw error;
     }
   }
-  return {status, configure, addSite, startScan, grants, validateGrants, setGrants, resetGrants, ingest, resolve, cleanup,
+  return {status, enabled: () => config.enabled, configure, addSite, startScan, grants, validateGrants, setGrants, resetGrants, ingest, resolve, cleanup,
     async waitForIdle() { await Promise.all([scanTask, ...queue.values()]); },
     async close() {
       closing = true;

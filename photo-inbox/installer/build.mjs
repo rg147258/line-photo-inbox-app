@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {writePayloadPackage} from './payload-version.mjs';
 import {copyVerifiedLicenses,verifyPdfiumDistribution} from './verify-licenses.mjs';
-import {includeProductFile,verifyExpandedPayload,pdfiumPayloadFiles} from './verify-payload.mjs';
+import {includeProductFile,verifyExpandedPayload,pdfiumPayloadFiles,richMenuPayloadFiles} from './verify-payload.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const repo=path.resolve(here,'../..');
@@ -108,7 +108,7 @@ await run(zipper,['--unzip',archive,expanded]);
 const verified=await verifyExpandedPayload({source:sourceRoot,expanded,manifest,required:[
  'ServiceHost.exe','node.exe','cloudflared.exe','electron/electron.exe','electron/LICENSE','electron/LICENSES.chromium.html',
  'LICENSE','LICENSE-SCOPE.md','third-party/node-v'+nodeVersion+'-LICENSE.txt','third-party/cloudflared-'+cloudVersion+'-LICENSE.txt',
- 'app/package.json','build-provenance.json','THIRD-PARTY.md','使用前須知.txt',tutorialName,...pdfiumPayloadFiles,
+ 'app/package.json','build-provenance.json','THIRD-PARTY.md','使用前須知.txt',tutorialName,...pdfiumPayloadFiles,...richMenuPayloadFiles,
  ...['core.mjs','service.mjs','version.mjs','naming.mjs','watermark.mjs','desktop/main.mjs','desktop/ui.js',
      'installer/runtime.mjs','installer/independent.mjs','installer/client.mjs','installer/release-check.mjs',
      'installer/release-download.mjs','installer/release-install.mjs'].map(name=>'app/photo-inbox/'+name)

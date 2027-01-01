@@ -1,5 +1,6 @@
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -7,6 +8,8 @@ import path from 'node:path';
 import {createRichMenuManager,richMenuDefinition} from '../photo-inbox/rich-menu.mjs';
 import {createLineAdapter} from '../photo-inbox/transport.mjs';
 import {createPhotoService} from '../photo-inbox/service.mjs';
+import {createController} from '../photo-inbox/desktop/controller.mjs';
+import {drawingSettings} from '../photo-inbox/desktop/drawing-view.mjs';
 
 const image=readFileSync(new URL('../photo-inbox/assets/rich-menu.png',import.meta.url));
 const cases=[];
@@ -216,4 +219,128 @@ test('清理前預設被其他操作換走，停止清理且不刪當前預設',
  const before=m.calls.length,result=await upgraded.ensure();assert.equal(result.state,'failed');assert.equal(result.stage,'cleanup');assert.equal(result.defaultReady,false);
  assert.equal(m.calls.slice(before).some(c=>c.method==='DELETE'),false);assert.ok(m.menus.some(x=>x.richMenuId===oldId));
  evidence('清理前預設變更，保留當前預設',m,result,{deleteCount:0,assertions:{defaultChangeStopsCleanup:true,currentDefaultRetained:true,zeroDelete:true}});
+});
+
+const menuHint='選單還沒更新，請按『重新建立圖文選單』';
+const drawingImage=readFileSync(new URL('../photo-inbox/assets/rich-menu-drawing.png',import.meta.url));
+const testButton=(label,op)=>`<button data-action="${op}">${label}</button>`;
+async function menuFixture(t,{fetcher=mock(), wrap=fn=>fn, credentials=true}={}){
+ const root=mkdtempSync(path.join(tmpdir(),'lpi-menu-drawing-'));
+ const appData=path.join(root,'app'),documents=path.join(root,'docs'),destination=path.join(root,'out');
+ mkdirSync(documents);mkdirSync(destination);
+ let service,controller;
+ async function start(){
+  service=createPhotoService({appData,destination,...(credentials?{accessToken:'synthetic'}:{}),fetcher:wrap(fetcher.fetcher)});
+  controller=createController({service,folder:appData});
+  await service.start({quickTunnel:false});
+ }
+ await start();
+ t.after(()=>service?.close());
+ // stop() waits for the startup provisioning attempt without issuing a rebuild.
+ const bootMenu=async()=>{await service.stop();return controller.invoke('state');};
+ return {m:fetcher,bootMenu,get service(){return service;},
+  async restart(){await service.close();await start();return bootMenu();},
+  toggle:enabled=>controller.invoke('drawing.configure',{enabled,documents}),
+  state:()=>controller.invoke('state'),rebuild:()=>controller.invoke('richMenu.rebuild')};
+}
+function settingsMarkup(state){
+ return drawingSettings(state.drawing,String,String,testButton,state.status.richMenu);
+}
+function installedMenu(m){return m.menus.find(row=>row.richMenuId===m.defaultId);}
+function checkThree(m){
+ const {richMenuId,name,...payload}=installedMenu(m);
+ assert.match(name,/\/822f1bca991b5da0d3285742$/);
+ assert.equal(createHash('sha256').update(JSON.stringify(payload)).update(m.images.get(richMenuId)).digest('hex').slice(0,24),'822f1bca991b5da0d3285742');
+ assert.equal(createHash('sha256').update(m.images.get(richMenuId)).digest('hex'),'bb0ff46db161c67827647c7d5448a534a1f7b67222e8175619d6e343ee2c872c');
+}
+function checkFour(m){
+ const {size,areas,chatBarText,richMenuId}=installedMenu(m);
+ assert.deepEqual(size,{width:2500,height:843});
+ assert.equal(chatBarText,'拍照與設定');
+ assert.deepEqual(areas,[
+  ['拍傳照片','photo:start'],['查圖面','drawing:start'],['浮水印設定','watermark:settings'],['使用說明','help']
+ ].map(([label,data],i)=>({bounds:{x:i*625,y:0,width:625,height:843},action:{type:'postback',label,data}})));
+ assert.ok(m.images.get(richMenuId).equals(drawingImage));
+}
+test('LPI-58 啟動、全體設定與重建可來回切換三格和四格，只清本安裝選單',async t=>{
+ const f=await menuFixture(t),{m}=f;
+ await f.bootMenu();checkThree(m);
+ const initialId=m.defaultId,initialCalls=m.calls.length;
+ await f.restart();checkThree(m);assert.equal(m.defaultId,initialId);
+ assert.ok(m.calls.slice(initialCalls).every(c=>c.method==='GET'));
+ const manual={richMenuId:'richmenu-manual',name:'自建選單'};
+ const foreign={richMenuId:'richmenu-foreign',name:installedMenu(m).name.replace(/\/[a-f0-9]{32}\//,'/'+'f'.repeat(32)+'/')};
+ m.menus.push(manual,foreign);
+ await f.toggle(true);
+ const pending=await f.state();
+ assert.notEqual(pending.status.richMenu.state,'ready');
+ const markup=settingsMarkup(pending);
+ assert.ok(markup.includes(menuHint));
+ assert.ok(markup.includes(testButton('重新建立圖文選單','richMenu.rebuild')));
+ assert.equal((await f.rebuild()).status.richMenu.state,'ready');
+ checkFour(m);
+ assert.deepEqual(f.service.richMenu.areas.map(a=>a.data),['photo:start','drawing:start','watermark:settings','help']);
+ assert.deepEqual(m.menus.filter(row=>row.richMenuId!==m.defaultId),[manual,foreign]);
+ assert.ok(!settingsMarkup(await f.state()).includes(menuHint));
+ await f.toggle(false);assert.ok(settingsMarkup(await f.state()).includes(menuHint));
+ assert.equal((await f.rebuild()).status.richMenu.state,'ready');checkThree(m);
+ await f.toggle(true); // Startup must honor the saved switch even with no explicit rebuild.
+ assert.equal((await f.restart()).status.richMenu.state,'ready');checkFour(m);
+ const fourId=m.defaultId,before=m.calls.length;
+ assert.ok(!settingsMarkup(await f.restart()).includes(menuHint));
+ assert.equal(m.defaultId,fourId);
+ assert.ok(m.calls.slice(before).every(c=>c.method==='GET'));
+});
+
+for(const [mode,code] of [['image-failure','LINE_HTTP_500'],['invalid','LINE_HTTP_401'],['offline','LINE_RESULT_UNKNOWN']]){
+ test(`LPI-58 ${mode} 保留原選單和重建提示，重啟後仍可判斷`,async t=>{
+  const f=await menuFixture(t),{m}=f;await f.bootMenu();const oldId=m.defaultId;
+  m.mode=mode;await f.toggle(true);
+  const bad=await f.rebuild();
+  assert.equal(bad.status.richMenu.code,code);
+  assert.ok(settingsMarkup(bad).includes(menuHint));
+  assert.equal(m.defaultId,oldId);checkThree(m);
+  assert.equal(m.calls.some(c=>c.method==='DELETE'),false);
+  assert.ok(settingsMarkup(await f.restart()).includes(menuHint));
+  m.mode='ok';
+  const good=await f.rebuild();assert.equal(good.status.richMenu.state,'ready');checkFour(m);
+  assert.ok(!settingsMarkup(good).includes(menuHint));
+ });
+}
+test('LPI-58 未填 LINE 憑證時仍有白話提示及重建按鈕',async t=>{
+ const f=await menuFixture(t,{credentials:false});
+ await f.bootMenu();await f.toggle(true);
+ const markup=settingsMarkup(await f.rebuild());
+ assert.ok(markup.includes(menuHint));
+ assert.match(markup,/尚未填入 LINE 憑證/);
+ assert.doesNotMatch(markup,/LINE_CREDENTIAL_MISSING|LINE_HTTP/);
+ assert.equal(f.m.calls.length,0);
+});
+
+test('LPI-58 上傳途中關閉，接著連按兩次重建，最後維持三格', {timeout:15000},async t=>{
+ const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+ let pauseUpload=false;
+ const f=await menuFixture(t,{wrap:fetcher=>async(url,options)=>{
+  if(pauseUpload&&options.method==='POST'&&new URL(url).pathname.endsWith('/content')){
+   pauseUpload=false;entered.resolve();await gate.promise;
+  }
+  return fetcher(url,options);
+ }});
+ t.after(()=>gate.resolve());
+ await f.bootMenu();const oldId=f.m.defaultId;
+ await f.toggle(true);pauseUpload=true;
+ const opening=f.rebuild();
+ try{
+  await Promise.race([entered.promise,opening.then(()=>assert.fail('重建沒有上傳四格圖片'))]);
+  await f.toggle(false);
+  assert.notEqual((await f.state()).status.richMenu.state,'ready');
+  const closing=Promise.all([f.rebuild(),f.rebuild()]);
+  gate.resolve();await opening;await closing;
+  const state=await f.state();
+  assert.equal(state.status.richMenu.state,'ready');checkThree(f.m);
+  assert.equal(f.m.defaultId,oldId);
+  assert.equal(countCreate(f.m.calls),2);
+  assert.deepEqual(f.m.menus.map(row=>row.richMenuId),[oldId]);
+  assert.ok(!settingsMarkup(state).includes(menuHint));
+ }finally{gate.resolve();}
 });
