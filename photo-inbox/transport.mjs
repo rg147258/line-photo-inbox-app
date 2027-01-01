@@ -5,11 +5,28 @@ import path from 'node:path';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const PUBLIC_TTL = 24 * 60 * 60 * 1000;
+export const PUBLIC_TTL = 24 * 60 * 60 * 1000;
 const PREVIEW_LIMIT = 1024 * 1024;
 const ORIGINAL_LIMIT = 10 * 1024 * 1024;
 
 const safeError = (code, extra = {}) => Object.assign(new Error(code), {code, safeCode: code, ...extra});
+
+export function createTemporaryLinks({now = Date.now, baseUrl, route}) {
+  function base() {
+    let root;
+    try { root = new URL(typeof baseUrl === 'function' ? baseUrl() : baseUrl); }
+    catch { throw safeError('PUBLIC_BASE_URL_INVALID'); }
+    if (root.protocol !== 'https:' || root.username || root.password || root.pathname !== '/' || root.search || root.hash) throw safeError('PUBLIC_BASE_URL_INVALID');
+    return root;
+  }
+  return {
+    base,
+    issue(root = base(), expiresAt = now() + PUBLIC_TTL) {
+      const token = randomBytes(32).toString('base64url');
+      return {token, url: new URL('/' + route + '/' + token, root).href, expiresAt};
+    }
+  };
+}
 
 export function verifySignature(raw, signature, secret) {
   if (!secret || typeof signature !== 'string') return false;
@@ -113,6 +130,7 @@ async function encodeJpegForLine(filePath, {maxBytes, maxLongEdge = Infinity, in
 }
 
 export function createImagePublisher({db, now = Date.now, baseUrl, stagingDir}) {
+  const temporary = createTemporaryLinks({now, baseUrl, route: 'images'});
   db.exec(`CREATE TABLE IF NOT EXISTS photo_publications(token TEXT PRIMARY KEY,path TEXT NOT NULL,content_type TEXT NOT NULL,expires_at INTEGER NOT NULL);`);
   if (stagingDir) mkdirSync(stagingDir, {recursive: true});
   const managed = file => {
@@ -137,17 +155,15 @@ export function createImagePublisher({db, now = Date.now, baseUrl, stagingDir}) 
   return {
     async publish(filePath, contentType = 'image/jpeg') {
       if (!['image/png', 'image/jpeg'].includes(contentType)) throw safeError('PUBLIC_IMAGE_FORMAT_UNSUPPORTED');
-      let root;
-      try { root = new URL(typeof baseUrl === 'function' ? baseUrl() : baseUrl); }
-      catch { throw safeError('PUBLIC_BASE_URL_INVALID'); }
-      if (root.protocol !== 'https:' || root.username || root.password || root.pathname !== '/' || root.search || root.hash) throw safeError('PUBLIC_BASE_URL_INVALID');
+      const root = temporary.base();
       let info;
       try { info = statSync(filePath); } catch { throw safeError('PUBLIC_IMAGE_NOT_READY'); }
       if (!info.isFile() || info.size === 0) throw safeError('PUBLIC_IMAGE_NOT_READY');
       if (!stagingDir) throw safeError('PUBLIC_IMAGE_STAGING_UNAVAILABLE');
       cleanupExpired();
-      const originalToken = randomBytes(32).toString('base64url'), previewToken = randomBytes(32).toString('base64url');
       const expiresAt = now() + PUBLIC_TTL;
+      const original = temporary.issue(root, expiresAt), preview = temporary.issue(root, expiresAt);
+      const originalToken = original.token, previewToken = preview.token;
       const previewPath = path.join(stagingDir, previewToken + '.jpg'), created = [];
       let originalPath = filePath;
       try {
@@ -168,7 +184,7 @@ export function createImagePublisher({db, now = Date.now, baseUrl, stagingDir}) 
         if (error?.safeCode) throw error;
         throw safeError('PUBLIC_IMAGE_PROCESSING_FAILED');
       }
-      return {url: new URL(`/images/${originalToken}`, root).href, previewUrl: new URL(`/images/${previewToken}`, root).href, expiresAt};
+      return {url: original.url, previewUrl: preview.url, expiresAt};
     },
     resolve,
     cleanupExpired
@@ -176,7 +192,7 @@ export function createImagePublisher({db, now = Date.now, baseUrl, stagingDir}) 
 }
 
 // 此 listener 不提供管理 API，也不使用靜態目錄。ingest 必須在可靠提交佇列後才 resolve。
-export function createPublicHandler({channelSecret, ingest, authorizeDestination, resolveImage = () => null, now = Date.now, maxBodyBytes = 1024 * 1024, accepting = () => true}) {
+export function createPublicHandler({channelSecret, ingest, authorizeDestination, resolveImage = () => null, resolveDrawing, now = Date.now, maxBodyBytes = 1024 * 1024, accepting = () => true}) {
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -201,6 +217,19 @@ export function createPublicHandler({channelSecret, ingest, authorizeDestination
           if (body.events.length) await ingest(body.events);
         } catch { fail(503); return; }
         res.statusCode = 200; res.end(); return;
+      }
+      const drawing = req.method === 'GET' && /^\/drawings\/([A-Za-z0-9_-]{43})$/.exec(req.url);
+      if (drawing && resolveDrawing) {
+        let item;
+        try { item = await resolveDrawing(drawing[1]); } catch { fail(404); return; }
+        if (!item) { fail(404); return; }
+        res.setHeader('Content-Type', item.contentType);
+        res.setHeader('Content-Length', item.bytes?.length ?? item.size);
+        if (item.handle) {
+          res.setHeader('Content-Disposition', 'inline; filename="drawing.pdf"');
+          await pipeline(item.handle.createReadStream(), res);
+        } else res.end(item.bytes);
+        return;
       }
       const match = req.method === 'GET' && /^\/images\/([A-Za-z0-9_-]{43})$/.exec(req.url);
       if (match) {

@@ -205,6 +205,12 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
     catch(err){throw Error('樣板：'+(err.code?'檔案操作失敗':err.message));}
    }
    if(typeof op==='string'&&op.startsWith('report.'))return await reporter.invoke(op,p);
+   if(op==='drawing.choose'){
+    const selected=await pick({title:'選擇圖說資料夾',properties:['openDirectory','dontAddToRecent','noResolveAliases']});
+    return selected?controller.invoke('drawing.configure',{folder:selected}):null;
+   }
+   if(op==='drawing.toggle')return controller.invoke('drawing.configure',{enabled:p?.enabled===true,documents:app.getPath('documents')});
+   if(op==='drawing.configure')throw Error('請從圖面查詢卡設定資料夾');
    if(op==='import.choose'){
     const source=await pick({title:'選擇照片來源資料夾',properties:['openDirectory','dontAddToRecent','noResolveAliases']});
     if(source)importSource=source;
@@ -278,7 +284,7 @@ if(!app.requestSingleInstanceLock()){app.quit();}else{
    return await controller.invoke(op,p);
   }catch(error){
    // Do not send exception stacks, paths, media text or credential values to renderer.
-   const known=/^(不允許|文字長度|樣板|欄位|浮水印|指定字型|LOGO|照片|收到|至少|請先|請填|使用者|群組|存檔位置|收件根目錄|目的地|檔案|此類型|Windows|必須|缺少|拍照|檔名|預設|沒有|找不到|無法|核定|更新|背景|圖文)/;
+   const known=/^(不允許|文字長度|樣板|欄位|浮水印|指定字型|LOGO|照片|收到|至少|請先|請填|使用者|群組|存檔位置|收件根目錄|目的地|檔案|此類型|Windows|必須|缺少|拍照|檔名|預設|沒有|找不到|無法|核定|更新|背景|圖文|圖面|圖說)/;
    throw Error(error instanceof UpdateVerificationError||known.test(error.message)?error.message:'管理操作失敗，請檢查輸入與本機資料夾權限');
   }
  });

@@ -50,8 +50,8 @@ async function findFont(family, bold) {
     for (const font of collection.fonts || [collection]) {
       const names = [font.familyName, ...Object.values(font.name?.records?.fontFamily || {})];
       if (!names.some(name=>name.toLowerCase()===family.toLowerCase())) continue;
-      const found = {font, file, fontSHA256:createHash('sha256').update(bytes).digest('hex')};
       const isBold = /bold|heavy|black/i.test(font.subfamilyName);
+      const found = {font, file, isBold, fontSHA256:createHash('sha256').update(bytes).digest('hex')};
       if (isBold===bold) return register(found,bold);
       fallback ||= found;
     }

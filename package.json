@@ -15,6 +15,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
+    "@hyzyla/pdfium": "3.0.1",
     "@napi-rs/canvas": "1.2.1",
     "fontkit": "3.0.0"
   },

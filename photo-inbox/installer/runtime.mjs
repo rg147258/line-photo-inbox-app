@@ -51,7 +51,11 @@ const tunnelSpawn=independent?(_file,args,options)=>{
  return spawn(path.join(independent.payload,'cloudflared.exe'),args,{...options,shell:false,windowsHide:true,cwd:independent.payload});
 }:undefined;
 const managedLine=network?protectServiceLine(createLineAdapter({accessToken:credentialValue.token,allowNetwork:true}),root):undefined;
-const service=createPhotoService({line:managedLine,assertReceipt,spawn:tunnelSpawn,appData:config.appData,destination:config.destination,allowInvalidDestination:true,allowNetwork:network,channelSecret:credentialValue.secret,accessToken:credentialValue.token,accepting,...(synthetic?{accountId:config.syntheticAccountId}:{})});
+const assertDrawingRoot=async target=>{
+ if(independent)assertReceipt(target);
+ else for(const protectedRoot of protectedRoots)await guardReceiptDestination(target,protectedRoot);
+};
+const service=createPhotoService({line:managedLine,assertReceipt,assertDrawingRoot,spawn:tunnelSpawn,appData:config.appData,destination:config.destination,allowInvalidDestination:true,allowNetwork:network,channelSecret:credentialValue.secret,accessToken:credentialValue.token,accepting,...(synthetic?{accountId:config.syntheticAccountId}:{})});
 if(!existsSync(path.join(root,'initialized'))){
  service.core.settings.updateGlobal({destination:config.destination,...(config.naming?{naming:config.naming}:{}),...(config.mode?{mode:config.mode}:{})});
  if(config.project){const template=service.core.settings.getTemplate('default');template.fields.find(f=>f.id==='project').defaultValue=config.project;service.core.settings.saveTemplate(template);}
@@ -82,7 +86,7 @@ const rpc=net.createServer(socket=>{
   void (async()=>{try{const msg=JSON.parse(body.slice(0,body.indexOf('\n'))),provided=Buffer.from(msg.token||'');if(provided.length!==token.length||!timingSafeEqual(provided,Buffer.from(token))||!allowed.has(msg.op))throw Error('不允許的管理操作');if(!accepting()&&msg.op!=='state')throw Error('背景服務正在更新，請稍後再試');if(['settings.save','settings.preview'].includes(msg.op)){
     if(independent)assertReceipt(msg.p?.destination);
     else{await guardReceiptDestination(msg.p?.destination,path.resolve(process.execPath,'..','..','..'));await guardReceiptDestination(msg.p?.destination,root,'設定資料目錄');}
-   }const value=await controller.invoke(msg.op,msg.p);socket.end(JSON.stringify({ok:true,value})+'\n');}catch(error){const safe=/^(不允許|文字長度|樣板|欄位|浮水印|指定字型|LOGO|照片|收到|請先|請填|使用者|群組|存檔位置|收件根目錄|目的地|檔案|此類型|Windows|必須|缺少|拍照|檔名|預設|沒有|圖文)/;socket.end(JSON.stringify({ok:false,error:safe.test(error.message)?error.message:'背景服務管理失敗'})+'\n');}})();
+   }const value=await controller.invoke(msg.op,msg.p);socket.end(JSON.stringify({ok:true,value})+'\n');}catch(error){const safe=/^(不允許|文字長度|樣板|欄位|浮水印|指定字型|LOGO|照片|收到|請先|請填|使用者|群組|存檔位置|收件根目錄|目的地|檔案|此類型|Windows|必須|缺少|拍照|檔名|預設|沒有|圖文|圖面|圖說)/;socket.end(JSON.stringify({ok:false,error:safe.test(error.message)?error.message:'背景服務管理失敗'})+'\n');}})();
  });
 });
 rpc.maxConnections=8;

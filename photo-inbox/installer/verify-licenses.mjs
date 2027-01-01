@@ -9,6 +9,27 @@ const originals = new Map([
   ['third-party/cloudflared-2026.11.2-LICENSE.txt','58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd'],
 ]);
 
+const pdfiumVersion = '3.0.1';
+const pdfiumChecksums = new Map([
+  ['LICENSE.md','3cdfa16e7fd4a4aae35c174d0657ffeeea07ed7ad04eb3d4a5b6869117ba3f52'],
+  ['THIRD_PARTY_NOTICES.md','dc3364229bd8fbb4313058e102a3780e09983c015c45f5b8019d99d3d36a0e99'],
+  ['dist/pdfium.wasm','beeaf5bbff216d555fecec7cd486072838c4632a2272d31b52ef1fd05008fe7c']
+]);
+
+export async function verifyPdfiumDistribution({app,product,lock}) {
+  const dependency='@hyzyla/pdfium', relative='node_modules/'+dependency;
+  const packaged=path.join(app,relative), entry=lock.packages?.[relative];
+  const actual=JSON.parse(await readFile(path.join(packaged,'package.json'),'utf8'));
+  if(product.dependencies?.[dependency]!==pdfiumVersion||lock.packages?.['']?.dependencies?.[dependency]!==pdfiumVersion||
+    entry?.version!==pdfiumVersion||entry.license!=='MIT'||actual.name!==dependency||actual.version!==pdfiumVersion||actual.license!=='MIT'){
+    throw Error('PDFIUM_PACKAGE_MISMATCH');
+  }
+  for(const [file,expected] of pdfiumChecksums){
+    const bytes=await readFile(path.join(packaged,file));
+    if(createHash('sha256').update(bytes).digest('hex')!==expected)throw Error('PDFIUM_CONTENT_MISMATCH: '+file);
+  }
+}
+
 export async function copyVerifiedLicenses({repo,payload,product,lock,nodeVersion,cloudVersion}){
   if(product.license!=='Apache-2.0'||lock.packages?.['']?.license!==product.license){
     throw Error('PRODUCT_LICENSE_MISMATCH');
