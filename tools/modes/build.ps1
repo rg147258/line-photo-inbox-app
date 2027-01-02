@@ -1,8 +1,9 @@
-﻿param([string]$Work,[string]$Service,[string]$Payload,[string]$Bundle)
+﻿param([string]$Work,[string]$Service,[string]$Payload,[string]$Bundle,[string]$WindowsZip)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../..").Path
 if(!$Work){$Work=Join-Path ([IO.Path]::GetTempPath()) ("line-photo-inbox-modes-"+[guid]::NewGuid().ToString('N'))}
 if(($Service -or $Payload -or $Bundle) -and !($Service -and $Payload -and $Bundle)){throw 'Specify Service, Payload and Bundle together.'}
+if($WindowsZip -and !$Bundle){throw 'WindowsZip requires a complete Bundle.'}
 $Work=(New-Item -ItemType Directory -Path $Work -ErrorAction Stop).FullName
 $version=(Get-Content -Raw -Encoding utf8 "$repo/package.json"|ConvertFrom-Json).version
 $systemFile='fixture.exe'
@@ -102,5 +103,12 @@ if($Service){
     }
   }finally{$zip.Dispose()}
   Write-Output "Verified bundle and Login.zip: $Bundle"
+  if($WindowsZip){
+    . "$PSScriptRoot/windows-release-zip.ps1"
+    $requiredFiles=$docs+$licensePaths+@($guide,'Login.zip','Choose.exe',$systemFile)
+    New-WindowsReleaseZip -Archive $WindowsZip -Bundle $Bundle -UpdateName $releaseFile `
+      -ReceiptName "login-build-$version.json" -RequiredFiles $requiredFiles
+    Write-Output "Verified Windows ZIP: $WindowsZip"
+  }
 }
 Write-Output "Verification files: $Work"

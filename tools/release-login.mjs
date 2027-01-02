@@ -1,5 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {createHash,createPublicKey} from 'node:crypto';
+import {createReadStream} from 'node:fs';
 import {appendFile,copyFile,lstat,mkdir,mkdtemp,open,readFile,readdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -12,6 +13,9 @@ const project=path.resolve(import.meta.dirname,'..');
 const releaseTool=path.join(project,'tools','release.mjs');
 const notesName='release-notes.txt';
 const reviewName='login-release-review.json';
+const sumsName='SHA256SUMS.txt';
+const bundledGuide='LINE拍照收件小幫手_教學.pdf';
+const assetLimit=2*1024**3;
 const secretName='LOGIN_RELEASE_PRIVATE_KEY';
 const hex256=value=>typeof value==='string'&&value.length===64&&/^[a-f0-9]+$/.test(value);
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -29,12 +33,12 @@ export function releaseInputs(env){
  return {version,current,mode,sha,filename:releaseFilename(version,'login'),receipt:'login-build-'+version+'.json'};
 }
 
-function run(executable,args,message,{input}={}){
- const env={...process.env};
+function run(executable,args,message,{input,timeout=15*60_000,extraEnv}={}){
+ const env={...process.env,...extraEnv};
  delete env[secretName];
  delete env.GH_TOKEN;
  const result=spawnSync(executable,args,{
-  cwd:project,input,env,timeout:15*60_000,maxBuffer:8*1024*1024,encoding:'utf8',windowsHide:true,
+  cwd:project,input,env,timeout,maxBuffer:8*1024*1024,encoding:'utf8',windowsHide:true,
   stdio:[input===undefined?'ignore':'pipe','pipe','pipe'],
  });
  requireThat(result.status===0&&!result.error,message);
@@ -64,12 +68,37 @@ async function smallFile(dir,name,limit){
  }finally{await file.close();}
 }
 
-async function inspect(config,signed){
- const job=await releaseJob({...config,kind:'login'});
- const names=[config.filename,config.receipt,notesName,reviewName];
+function buildAssetNames(config){
+ return [config.filename,'LINEPhotoInbox-'+config.version+'-Windows-x64.zip',
+  'Guide-'+config.version+'-zh-TW.pdf','Source-Notice-'+config.version+'.md'];
+}
+
+function checkFileList(job,config,signed){
+ const names=[...buildAssetNames(config),sumsName,config.receipt,notesName,reviewName];
  if(signed)names.push(LOGIN_MANIFEST_NAME);
- requireThat(job.entries.length===names.length&&names.every(name=>job.entries.includes(name)),
-  '發行產出清單不符，或已存在簽章檔。');
+ for(const name of names)requireThat(job.entries.includes(name),'發行產出清單缺少 '+name+'。');
+ requireThat(job.entries.length===names.length,'發行產出清單含有多餘檔案，或已存在簽章檔。');
+ return names;
+}
+
+async function fileDigest(dir,name){
+ const file=path.join(dir,name);
+ const before=await lstat(file);
+ requireThat(before.isFile()&&before.size>0&&before.size<assetLimit,'附件大小或類型不符 '+name+'。');
+ const hash=createHash('sha256');
+ let size=0;
+ for await(const chunk of createReadStream(file)){
+  size+=chunk.length;
+  requireThat(size<=before.size,'核對期間附件大小改變 '+name+'。');
+  hash.update(chunk);
+ }
+ requireThat(size===before.size,'核對期間附件大小改變 '+name+'。');
+ return {size,digest:hash.digest('hex')};
+}
+
+async function inspect(config,signed,expectedSums){
+ const job=await releaseJob({...config,kind:'login'});
+ const names=checkFileList(job,config,signed);
  for(const name of names){
   requireThat((await lstat(path.join(job.dir,name))).isFile(),'發行產出必須是普通檔案。');
  }
@@ -82,16 +111,44 @@ async function inspect(config,signed){
  const fields=await prepareFields(job).catch(()=>{throw new WorkflowError('更新包、建置紀錄或更新說明未通過核對。');});
  const review=await smallFile(job.dir,reviewName,MANIFEST_BYTES);
  requireThat(review.equals(Buffer.from(JSON.stringify(fields,null,2)+'\n')),'登入版審閱檔內容不符。');
+ const sums=await smallFile(job.dir,sumsName,16*1024);
+ const sumsDigest=sha256(sums);
+ if(expectedSums!==undefined){
+  requireThat(hex256(expectedSums)&&expectedSums===sumsDigest,'建置輸出核對失敗 SHA256SUMS.txt。');
+ }
+ const [login,windows,guide,notice]=buildAssetNames(config);
+ const assets={[login]:fields.sha256};
+ let fullSize;
+ for(const name of [windows,guide,notice]){
+  const file=await fileDigest(job.dir,name);
+  assets[name]=file.digest;
+  if(name===windows)fullSize=file.size;
+ }
+ const lines=sums.toString('utf8').split('\n');
+ const expectedLines=checksumText(assets).split('\n');
+ for(const [index,name] of buildAssetNames(config).entries()){
+  requireThat(lines[index]===expectedLines[index],'附件 SHA-256 或清單項目不符 '+name+'。');
+ }
+ requireThat(sums.equals(Buffer.from(expectedLines.join('\n'))),'SHA256SUMS.txt 格式或項目數不符。');
+ const notes=await smallFile(job.dir,notesName,MANIFEST_BYTES);
  const metadata={
   sha:config.sha,size:String(fields.size),package_sha256:fields.sha256,review_sha256:sha256(review),
   receipt_sha256:sha256(await smallFile(job.dir,config.receipt,64*1024)),
-  notes_sha256:sha256(await smallFile(job.dir,notesName,MANIFEST_BYTES)),
+  notes_sha256:sha256(notes),sums_sha256:sumsDigest,
  };
- if(signed)metadata.manifest_sha256=sha256(await smallFile(job.dir,LOGIN_MANIFEST_NAME,MANIFEST_BYTES));
- return metadata;
+ assets[sumsName]=sumsDigest;
+ if(signed){
+  metadata.manifest_sha256=sha256(await smallFile(job.dir,LOGIN_MANIFEST_NAME,MANIFEST_BYTES));
+  assets[LOGIN_MANIFEST_NAME]=metadata.manifest_sha256;
+ }
+ return {metadata,assets,fullSize,notes};
 }
 
-const handoffFields=['sha','size','package_sha256','review_sha256','receipt_sha256','notes_sha256'];
+function checksumText(assets){
+ return Object.entries(assets).map(([name,digest])=>digest+'  '+name+'\n').join('');
+}
+
+const handoffFields=['sha','size','package_sha256','review_sha256','receipt_sha256','notes_sha256','sums_sha256'];
 function matchBuild(config,env,metadata){
  requireThat(env.BUILD_SHA===config.sha,'建置與目前工作的提交不同。');
  for(const field of handoffFields){
@@ -128,27 +185,48 @@ function testTotals(tap){
 async function build(config,env){
  const sourceNotes=path.join(project,'docs','photo-inbox','release-notes',config.version+'.txt');
  requireThat((await lstat(sourceNotes).catch(()=>null))?.isFile(),'缺少此版的更新說明。');
+ const noticeDir=path.join(project,'docs','photo-inbox','source-notice');
+ const sourceNotice=config.version+'.md';
+ requireThat((await lstat(path.join(noticeDir,sourceNotice)).catch(()=>null))?.isFile(),'缺少此版的 Source-Notice。');
+ const notice=await smallFile(noticeDir,sourceNotice,64*1024);
  const work=await mkdtemp(path.join(env.RUNNER_TEMP,'login-build-'));
  const bundle=path.join(work,'bundle');
+ const modes=path.join(work,'modes');
  const serviceOutput=path.join(work,'service');
  const payload=path.join(work,'payload.zip');
  const setup=path.join(serviceOutput,releaseFilename(config.version));
+ const [loginName,windowsName,guideName,noticeName]=buildAssetNames(config);
+ const windowsZip=path.join(work,windowsName);
  run('cmd.exe',['/d','/c','npm.cmd','ci','--ignore-scripts','--no-audit','--no-fund'],'安裝建置相依套件失敗。');
  testTotals(run('cmd.exe',['/d','/c','npm.cmd','test','--','--test-reporter=tap'],'Node 測試失敗。'));
  run(process.execPath,['node_modules/electron/install.js'],'準備 Electron 失敗。');
  run(process.execPath,['photo-inbox/installer/build.mjs','--version='+config.version,
   '--output='+serviceOutput,'--payload-output='+payload],'建置標準安裝包失敗。');
  run('pwsh',['-NoProfile','-NonInteractive','-File','tools/modes/build.ps1',
-  '-Work',path.join(work,'modes'),'-Service',setup,'-Payload',payload,'-Bundle',bundle],'打包登入版失敗。');
+  '-Work',modes,'-Service',setup,'-Payload',payload,'-Bundle',bundle,'-WindowsZip',windowsZip],'打包或複驗登入版與完整包失敗。');
+ const {readPackagedVersions,verifySourceNotice}=await import('./release-source-notice.mjs');
+ try{
+  const actual=await readPackagedVersions(modes,run);
+  verifySourceNotice(notice,config.version,actual);
+ }catch(error){
+  if(error instanceof WorkflowError)throw error;
+  throw new WorkflowError('Source-Notice 核對失敗。'+(error.code==='SOURCE_NOTICE'?error.message:'無法辨識隨附元件或套件。'));
+ }
  await mkdir(config.dir);
- for(const name of [config.filename,config.receipt])await copyFile(path.join(bundle,name),path.join(config.dir,name));
+ for(const name of [loginName,config.receipt])await copyFile(path.join(bundle,name),path.join(config.dir,name));
+ await copyFile(windowsZip,path.join(config.dir,windowsName));
+ await copyFile(path.join(bundle,bundledGuide),path.join(config.dir,guideName));
+ await writeFile(path.join(config.dir,noticeName),notice,{flag:'wx'});
+ const assets={};
+ for(const name of buildAssetNames(config))assets[name]=(await fileDigest(config.dir,name)).digest;
+ await writeFile(path.join(config.dir,sumsName),checksumText(assets),{flag:'wx'});
  await copyFile(sourceNotes,path.join(config.dir,notesName));
  await prepare(config,env);
 }
 
 async function prepare(config,env){
  releaseCommand('prepare',config);
- const metadata=await inspect(config,false);
+ const {metadata,assets,fullSize}=await inspect(config,false);
  await outputs(env,metadata);
  const summary=[
   '## 登入版發行審閱','',
@@ -156,13 +234,16 @@ async function prepare(config,env){
   '提交 '+metadata.sha,
   '更新包位元組 '+metadata.size,
   '更新包 SHA-256 '+metadata.package_sha256,
+  '完整包位元組 '+fullSize,
+  '完整包 SHA-256 '+assets[buildAssetNames(config)[1]],
+  'SHA256SUMS.txt 摘要 '+metadata.sums_sha256,
   '審閱檔 SHA-256 '+metadata.review_sha256,'',
  ].join('\n');
  console.log(summary);
  if(env.GITHUB_STEP_SUMMARY)await appendFile(env.GITHUB_STEP_SUMMARY,summary);
 }
 
-function publishRelease({config,metadata,runGh}){
+async function publishRelease({config,assets,notes,temp,runGh}){
  const repo=LOGIN_RELEASE_REPOSITORY;
  const root='repos/'+repo;
  const tag='v'+config.version;
@@ -177,20 +258,33 @@ function publishRelease({config,metadata,runGh}){
  });
  requireThat(releases().length===0,'此版發行已存在，包含草稿。');
 
- const files=[config.filename,LOGIN_MANIFEST_NAME];
+ const [,windowsName]=buildAssetNames(config);
+ const notesFolder=await mkdtemp(path.join(temp,'login-page-'));
+ const notesFile=path.join(notesFolder,notesName);
+ const guidance=[
+  '### 下載指引','',
+  '首次安裝或從 1.0.0 更新，請下載 `'+windowsName+'`，完整解壓縮後，用一般帳號開啟 `Choose.exe`。',
+  '從 1.0.0 更新時，請選「登入後收件」→「更新登入版」。',
+  '`'+config.filename+'` 是後台線上更新用，不用自己下載。','',
+  '完整包 SHA-256　`'+assets[windowsName]+'`','',
+ ].join('\n');
+ await writeFile(notesFile,Buffer.concat([notes,Buffer.from('\n\n'+guidance)]),{flag:'wx'});
+ const files=Object.keys(assets);
  try{
   runGh(['release','create',tag,'--repo','github.com/'+repo,'--draft','--target',config.sha,
-   '--title',tag,'--notes-file',path.join(config.dir,notesName),...files.map(file=>path.join(config.dir,file))]);
+   '--title',tag,'--notes-file',notesFile,...files.map(file=>path.join(config.dir,file))]);
   const drafts=releases();
   const [draft]=drafts;
   requireThat(drafts.length===1&&draft.tag_name===tag&&draft.draft===true&&draft.target_commitish===config.sha&&
    Number.isSafeInteger(draft.id)&&draft.id>0,'草稿狀態或目標提交不符。');
-  requireThat(draft.assets?.length===files.length&&files.every((name,index)=>draft.assets.some(asset=>
-   asset.name===name&&asset.state==='uploaded'&&
-   asset.digest==='sha256:'+(index===0?metadata.package_sha256:metadata.manifest_sha256))),
-  'GitHub 草稿附件未上傳完成，或 SHA-256 不符。');
+  requireThat(Array.isArray(draft.assets)&&draft.assets.length===files.length,'GitHub 草稿附件清單不符。');
+  for(const name of files){
+   const matches=draft.assets.filter(asset=>asset.name===name);
+   requireThat(matches.length===1&&matches[0].state==='uploaded'&&matches[0].digest==='sha256:'+assets[name],
+    'GitHub 草稿附件名稱、上傳狀態或 SHA-256 不符 '+name+'。');
+  }
   if(config.mode==='trial')return;
-  // The create-ref endpoint rejects an existing tag atomically. Create it only after both uploads.
+  // The create-ref endpoint rejects an existing tag atomically.
   const created=githubApi(runGh,root+'/git/refs','--method','POST','-f','ref='+ref,'-f','sha='+config.sha);
   requireThat(created.ref===ref&&created.object?.type==='commit'&&created.object.sha===config.sha,'標籤目標提交不符。');
   const published=githubApi(runGh,root+'/releases/'+draft.id,'--method','PATCH','-F','draft=false','-f','make_latest=true');
@@ -218,7 +312,7 @@ export async function runLoginRelease(phase,env,{runGh=gh}={}){
   if(phase==='build')return await build(config,env);
   if(phase==='prepare')return await prepare(config,env);
 
-  const metadata=await inspect(config,phase!=='sign');
+  const {metadata,assets,notes}=await inspect(config,phase!=='sign',env.BUILD_SUMS_SHA256??null);
   matchBuild(config,env,metadata);
   const keyArg=await publicKeyFile(env.RUNNER_TEMP);
   if(phase==='sign'){
@@ -233,7 +327,7 @@ export async function runLoginRelease(phase,env,{runGh=gh}={}){
   else{
    requireThat(hex256(env.SIGNED_MANIFEST_SHA256)&&metadata.manifest_sha256===env.SIGNED_MANIFEST_SHA256,
     '已簽章的資訊檔摘要不符。');
-   publishRelease({config,metadata,runGh});
+   await publishRelease({config,assets,notes,temp:env.RUNNER_TEMP,runGh});
    console.log(config.mode==='trial'?'已建立試跑草稿。':'正式版已公開。');
   }
  }finally{input?.fill(0);}

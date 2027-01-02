@@ -14,11 +14,20 @@
 
 ### 每次發行
 
-1. 在 `main` 放好 `docs/photo-inbox/release-notes/版號.txt`。以 UTF-8 寫給使用者看的更新說明，最多 2,000 個 Unicode 字元。請確認裡面沒有個人資料、案場資料或密鑰。
+1. 在 `main` 放好 `docs/photo-inbox/release-notes/版號.txt` 與 `docs/photo-inbox/source-notice/版號.md`。更新說明用 UTF-8，最多 2,000 個 Unicode 字元。來源說明列出本次附帶的元件、版本和授權，原始碼連結指向該版標籤。依對應 Chromium 的 DEPS 核對 FFmpeg 提交，並核對 Electron 的補丁。兩份文件公開前都要確認沒有個人資料、案場資料或密鑰。
 2. 到 **Actions → Release login edition → Run workflow** 選 `main`。輸入新版號和前一個正式版號，例如 `1.2.0` 和 `1.1.0`。預設 `official`，核准後就會公開，核准前不會對外發行。只想試跑時改選 `trial`，核准後只建草稿。第一次設定完成後，建議先試跑一次。
-3. 在建置工作摘要核對提交、版號、模式、大小與 SHA-256。下載 `login-review` 產出物，核對安裝包、建置紀錄、審閱檔和更新說明。核准人確認後，按 **Review deployments** 核准 `release-signing` 一次。
-4. 簽章只使用這次執行一開始選定的提交。正式模式會把兩個已複驗的附件上傳並核對，接著把標籤指向同一提交並公開。試跑只保留草稿，實際發行時請另開一次正式流程。相同版號已有草稿、發行或標籤時就會停止。
-5. Actions 產出物保留兩天。若上傳或公開途中失敗，先到 Releases 和 Tags 核對是否已有草稿、附件或標籤。要用同一版重跑，先由作者處理這次留下的草稿或標籤。
+3. 在建置工作摘要核對提交、版號、模式、更新包與完整包的大小和 SHA-256，以及 `SHA256SUMS.txt` 的摘要。下載 `login-review` 產出物，按照清單核對四個建置附件。解開完整包確認根目錄有 `Choose.exe`、`Login.zip`、服務版 Setup.exe、使用前須知、教學 PDF 和授權檔。核對包內更新包與獨立更新包的 SHA-256，以及獨立教學和包內教學的 SHA-256。再核對建置紀錄、審閱檔和兩份公開文字。完成後按 **Review deployments** 核准 `release-signing` 一次。
+4. 簽章與上傳都以同一次建置的清單及摘要複驗。更新資訊檔沿用既有簽章格式，發行頁另附下載指引和完整包 SHA-256。上傳後，六個附件的檔名、上傳狀態和 SHA-256 都須相符。正式模式才把標籤指向同一提交並公開，試跑只保留草稿。相同版號已有草稿、發行或標籤時就會停止。
+5. Actions 產出物保留兩天。若上傳或公開途中失敗，先到 Releases 和 Tags 核對草稿、附件或標籤的狀態。要用同一版重跑，先由作者處理這次留下的草稿或標籤。
+
+| 發行附件 | 審閱重點 |
+| --- | --- |
+| `LINEPhotoInbox-版號-Windows-x64.zip` | 首次安裝與從 1.0.0 更新使用此包。 |
+| `LINEPhotoInbox-版號-Login.zip` | 後台線上更新使用，內容須與完整包內的 `Login.zip` 相同。 |
+| `Guide-版號-zh-TW.pdf` | 與完整包的教學 PDF 逐位元組相同。 |
+| `Source-Notice-版號.md` | 核對服務版 Node.js、cloudflared、Electron 執行檔的 Electron／Chromium／Node.js 版本及全部隨附 Windows 執行套件。 |
+| `SHA256SUMS.txt` | 列出上方四個建置附件的 SHA-256。 |
+| `login-release-manifest.json` | 核對更新包簽章及簽章工作輸出的資訊檔 SHA-256。 |
 
 ### 金鑰遺失或外洩
 

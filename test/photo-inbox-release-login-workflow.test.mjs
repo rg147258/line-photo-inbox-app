@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {fork,spawnSync} from 'node:child_process';
 import {createHash,generateKeyPairSync} from 'node:crypto';
-import {mkdir,mkdtemp,readFile,readdir,writeFile} from 'node:fs/promises';
+import {readFileSync} from 'node:fs';
+import {mkdir,mkdtemp,readFile,readdir,rename,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {once} from 'node:events';
 import test from 'node:test';
@@ -9,33 +10,60 @@ import {pathToFileURL} from 'node:url';
 import {crc32} from 'node:zlib';
 import {LOGIN_RELEASE_REPOSITORY as repo} from '../photo-inbox/installer/release-check-internal.mjs';
 import {releaseInputs} from '../tools/release-login.mjs';
+import {verifySourceNotice} from '../tools/release-source-notice.mjs';
 import {copyReleaseTools} from './fixtures/release-tools.mjs';
 
 const current='1.0.0',version='1.10.0',tag='v'+version;
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const filename='LINEPhotoInbox-'+version+'-Login.zip',receipt='login-build-'+version+'.json';
 const review='login-release-review.json',notes='release-notes.txt',manifest='login-release-manifest.json';
+const windows='LINEPhotoInbox-'+version+'-Windows-x64.zip',guide='Guide-'+version+'-zh-TW.pdf';
+const sourceNotice='Source-Notice-'+version+'.md',sums='SHA256SUMS.txt';
+const buildFiles=[filename,windows,guide,sourceNotice];
+const releaseFiles=[...buildFiles,sums,manifest];
+const bundledGuide='LINE拍照收件小幫手_教學.pdf';
 const secret='LOGIN_RELEASE_PRIVATE_KEY';
 const git=spawnSync('git',['rev-parse','--verify','HEAD'],{encoding:'utf8',timeout:15000,windowsHide:true});
 assert.equal(git.status,0);
 const sha=git.stdout.trim();
 const trackedNotes='合成更新說明。';
 
-function fixtureZip(){
- const name=Buffer.from('Runtime/Inbox.exe'),content=Buffer.from('synthetic executable');
- const local=Buffer.alloc(30),central=Buffer.alloc(46),end=Buffer.alloc(22);
- local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);
- local.writeUInt32LE(crc32(content),14);local.writeUInt32LE(content.length,18);local.writeUInt32LE(content.length,22);
- local.writeUInt16LE(name.length,26);
- central.writeUInt32LE(0x02014b50);central.writeUInt16LE(20,4);central.writeUInt16LE(20,6);
- central.writeUInt32LE(crc32(content),16);central.writeUInt32LE(content.length,20);central.writeUInt32LE(content.length,24);
- central.writeUInt16LE(name.length,28);
- end.writeUInt32LE(0x06054b50);end.writeUInt16LE(1,8);end.writeUInt16LE(1,10);
- end.writeUInt32LE(central.length+name.length,12);end.writeUInt32LE(local.length+name.length+content.length,16);
- return Buffer.concat([local,name,content,central,name,end]);
+function fixtureZip(entries=[['Runtime/Inbox.exe',Buffer.from('synthetic executable')]]){
+ const locals=[],centralEntries=[];
+ let localOffset=0,centralLength=0;
+ for(const [entry,content] of entries){
+  const name=Buffer.from(entry);
+  const local=Buffer.alloc(30),central=Buffer.alloc(46);
+  local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(0x800,6);
+  local.writeUInt32LE(crc32(content),14);local.writeUInt32LE(content.length,18);local.writeUInt32LE(content.length,22);
+  local.writeUInt16LE(name.length,26);
+  central.writeUInt32LE(0x02014b50);central.writeUInt16LE(20,4);central.writeUInt16LE(20,6);
+  central.writeUInt16LE(0x800,8);central.writeUInt32LE(crc32(content),16);
+  central.writeUInt32LE(content.length,20);central.writeUInt32LE(content.length,24);
+  central.writeUInt16LE(name.length,28);central.writeUInt32LE(localOffset,42);
+  locals.push(local,name,content);
+  centralEntries.push(central,name);
+  localOffset+=local.length+name.length+content.length;
+  centralLength+=central.length+name.length;
+ }
+ const end=Buffer.alloc(22);
+ end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);
+ end.writeUInt32LE(centralLength,12);end.writeUInt32LE(localOffset,16);
+ return Buffer.concat([...locals,...centralEntries,end]);
 }
 
-async function pack(dir,kind='login',bytes){
+function bundleFiles(login){
+ const names=['Choose.exe','LINEPhotoInbox-'+version+'-Setup.exe','使用前須知.txt',bundledGuide,
+  'LICENSE','LICENSE-SCOPE.md','LICENSE-MIT.txt','NOTICE','THIRD-PARTY.md','third-party/fixture-LICENSE.txt'];
+ return [...names.map(name=>[name,Buffer.from('合成 '+name)]),['Login.zip',login]];
+}
+
+async function checksumList(dir){
+ return (await Promise.all(buildFiles.map(async name=>
+  sha256(await readFile(path.join(dir,name)))+'  '+name+'\n'))).join('');
+}
+
+async function pack(dir,kind='login',bytes,{complete=kind==='login'}={}){
  await mkdir(dir,{recursive:true});
  const login=kind==='login';
  const name=login?filename:'LINEPhotoInbox-'+version+'-Setup.exe';
@@ -46,6 +74,13 @@ async function pack(dir,kind='login',bytes){
  await writeFile(path.join(dir,name),installer);
  await writeFile(path.join(dir,login?receipt:'build-'+version+'.json'),JSON.stringify(build));
  await writeFile(path.join(dir,notes),trackedNotes+'\n');
+ if(complete){
+  const entries=bundleFiles(installer);
+  await writeFile(path.join(dir,windows),fixtureZip(entries));
+  await writeFile(path.join(dir,guide),entries.find(([name])=>name===bundledGuide)[1]);
+  await writeFile(path.join(dir,sourceNotice),'# 合成來源說明\n');
+  await writeFile(path.join(dir,sums),await checksumList(dir));
+ }
  return installer;
 }
 
@@ -95,11 +130,14 @@ async function fixture(t,{pin=true}={}){
   ok(stage('prepare'));
   for(const [name,value] of Object.entries(await readOutputs()))env['BUILD_'+name.toUpperCase()]=value;
  }
- async function signed(){
-  await prepare();
+ async function sign(){
   ok(stage('sign',{[secret]:privatePem.toString('utf8')}));
   ok(stage('verify'));
   env.SIGNED_MANIFEST_SHA256=(await readOutputs()).manifest_sha256;
+ }
+ async function signed(){
+  await prepare();
+  await sign();
  }
  async function scan(){
   for(const entry of await readdir(root,{recursive:true,withFileTypes:true})){
@@ -112,14 +150,14 @@ async function fixture(t,{pin=true}={}){
   }
   log.forEach(safeLog);
  }
- return {root,dir,env,command,publicPem,privatePem,stage,prepare,signed,scan,ok,
+ return {root,dir,env,command,publicPem,privatePem,stage,prepare,sign,signed,scan,ok,
   direct:(args,input)=>execute(command,args,{input}),
   publish:runGh=>imported.runLoginRelease('publish',{...env},{runGh}),
   async noManifest(){assert.ok(!(await readdir(dir)).some(item=>item===manifest||item.endsWith('.tmp')));}
  };
 }
 
-function fakeRelease(h,{existingTag=null,existingRelease=null,uploadFails=false,racingTag=false}={}){
+function fakeRelease(h,{existingTag=null,existingRelease=null,uploadFails=false,racingTag=false,changeAsset}={}){
  const writes=[];
  const root='repos/'+repo;
  const ref='refs/tags/'+tag;
@@ -128,13 +166,19 @@ function fakeRelease(h,{existingTag=null,existingRelease=null,uploadFails=false,
   assert.equal(input,undefined);
   assert.ok(!args.some(arg=>arg.includes('PRIVATE KEY')));
   if(args[0]==='release'){
+   const notesPath=args[11];
+   assert.notEqual(notesPath,path.join(h.dir,notes));
    assert.deepEqual(args,['release','create',tag,'--repo','github.com/'+repo,'--draft','--target',sha,'--title',tag,
-    '--notes-file',path.join(h.dir,notes),path.join(h.dir,filename),path.join(h.dir,manifest)]);
+    '--notes-file',notesPath,...releaseFiles.map(name=>path.join(h.dir,name))]);
+   const page=readFileSync(notesPath,'utf8');
+   const original=readFileSync(path.join(h.dir,notes),'utf8');
+   assert.equal(page.slice(0,original.length),original);
+   assert.ok(page.includes('首次安裝或從 1.0.0 更新')&&page.includes(windows)&&page.includes('Choose.exe'));
+   assert.ok(page.includes('後台線上更新用，不用自己下載')&&page.includes(sha256(readFileSync(path.join(h.dir,windows)))));
    writes.push('draft');
-   state.draft={draft:true,tag_name:tag,id:2,target_commitish:sha,assets:[
-    {name:filename,state:'uploaded',digest:'sha256:'+h.env.BUILD_PACKAGE_SHA256},
-    {name:manifest,state:'uploaded',digest:'sha256:'+h.env.SIGNED_MANIFEST_SHA256},
-   ]};
+   state.draft={draft:true,tag_name:tag,id:2,target_commitish:sha,assets:releaseFiles.map(name=>
+    ({name,state:'uploaded',digest:'sha256:'+sha256(readFileSync(path.join(h.dir,name)))}))};
+   if(changeAsset)changeAsset(state.draft.assets);
    if(uploadFails){
     state.draft.assets.pop();
     throw Error('測試替身的附件上傳錯誤');
@@ -176,6 +220,8 @@ test('本機試跑：小型 ZIP → prepare → stdin sign → verify → 假發
  assert.equal(h.env.BUILD_SIZE,String(bytes.length));
  assert.equal(h.env.BUILD_PACKAGE_SHA256,sha256(bytes));
  assert.equal(h.env.BUILD_REVIEW_SHA256,sha256(await readFile(path.join(h.dir,review))));
+ assert.equal(h.env.BUILD_SUMS_SHA256,sha256(await readFile(path.join(h.dir,sums))));
+ assert.match(await readFile(h.env.GITHUB_STEP_SUMMARY,'utf8'),new RegExp('完整包 SHA-256 '+sha256(await readFile(path.join(h.dir,windows)))));
  const fake=fakeRelease(h);
  await h.publish(fake.run);
  assert.deepEqual(fake.writes,['draft']);
@@ -187,7 +233,7 @@ test('本機試跑：小型 ZIP → prepare → stdin sign → verify → 假發
  await h.scan();
 });
 
-test('正式版一次核准後的假發行使用當次 SHA，兩個附件完整才標記及公開',async t=>{
+test('正式版一次核准後的假發行使用當次 SHA，六個附件完整才標記及公開',async t=>{
  const h=await fixture(t);
  await pack(h.dir);
  await h.signed();
@@ -236,6 +282,154 @@ for(const file of [filename,receipt,review,notes]){
   await h.scan();
  });
 }
+
+for(const [description,file,reason,mutate] of [
+ ['缺完整包',windows,'發行產出清單缺少 '+windows,async(file,stash)=>rename(file,stash)],
+ ['完整包被換',windows,'附件 SHA-256 或清單項目不符 '+windows,swapContents],
+ ['教學被換',guide,'附件 SHA-256 或清單項目不符 '+guide,swapContents],
+ ['來源說明被換',sourceNotice,'附件 SHA-256 或清單項目不符 '+sourceNotice,swapContents],
+ ['SHA256SUMS 被改',sums,'建置輸出核對失敗 SHA256SUMS.txt',swapContents],
+ ['多一個檔','unexpected.txt','發行產出清單含有多餘檔案',async file=>writeFile(file,'合成額外檔案')],
+ ['教學改名',guide,'發行產出清單缺少 '+guide,async file=>rename(file,file+'.renamed')],
+]){
+ test('簽章與發布都拒絕'+description,async t=>{
+  const h=await fixture(t);
+  await pack(h.dir);
+  await h.prepare();
+  const target=path.join(h.dir,file),stash=path.join(h.root,'outside');
+  const original=file==='unexpected.txt'?null:await readFile(target);
+  await mutate(target,stash);
+  const result=h.stage('sign',{[secret]:h.privatePem.toString('utf8')});
+  assert.equal(result.code,1);
+  assert.ok(result.message.includes(reason),result.message);
+  await h.noManifest();
+
+  if(file==='unexpected.txt')await rename(target,stash);
+  else if(description==='教學改名')await rename(target+'.renamed',target);
+  else if(description==='缺完整包')await rename(stash,target);
+  else await writeFile(target,original);
+  await h.sign();
+  await mutate(target,description==='缺完整包'?stash:stash+'.again');
+  const fake=fakeRelease(h);
+  await assert.rejects(h.publish(fake.run),error=>error.message.includes(reason));
+  assert.deepEqual(fake.writes,[]);
+  await h.scan();
+ });
+}
+
+async function swapContents(file){
+ const bytes=await readFile(file);
+ bytes[bytes.length-1]^=1;
+ await writeFile(file,bytes);
+}
+
+test('同時替換完整包並重算 SHA256SUMS 仍無法通過建置摘要',async t=>{
+ const h=await fixture(t);
+ await pack(h.dir);
+ await h.signed();
+ await swapContents(path.join(h.dir,windows));
+ await writeFile(path.join(h.dir,sums),await checksumList(h.dir));
+ const fake=fakeRelease(h);
+ await assert.rejects(h.publish(fake.run),/建置輸出核對失敗 SHA256SUMS\.txt/);
+ assert.deepEqual(fake.writes,[]);
+});
+
+test('上傳後附件的摘要、狀態或名稱不符時保留草稿且不建立標籤',async t=>{
+ const h=await fixture(t);
+ await pack(h.dir);
+ await h.signed();
+ h.env.RELEASE_MODE='official';
+ for(const [file,field,value] of [
+  [windows,'digest','sha256:'+'0'.repeat(64)],
+  [guide,'state','starter'],
+  [sums,'name','renamed.txt'],
+  [manifest,'digest','sha256:'+'0'.repeat(64)],
+ ]){
+  const fake=fakeRelease(h,{changeAsset:assets=>{assets.find(asset=>asset.name===file)[field]=value;}});
+  await assert.rejects(h.publish(fake.run),error=>error.message.includes('GitHub 草稿附件名稱、上傳狀態或 SHA-256 不符 '+file));
+  assert.deepEqual(fake.writes,['draft']);
+  assert.equal(fake.state.draft.draft,true);
+  assert.equal(fake.state.ref,null);
+  assert.equal(fake.state.published,false);
+ }
+ const extra=fakeRelease(h,{changeAsset:assets=>{assets.push({...assets[0],name:'extra.txt'});}});
+ await assert.rejects(h.publish(extra.run),/GitHub 草稿附件清單不符/);
+ assert.deepEqual(extra.writes,['draft']);
+ assert.equal(extra.state.ref,null);
+ assert.equal(extra.state.published,false);
+});
+
+test('Source-Notice 逐項核對隨附元件與 Windows 套件的版號和清單',()=>{
+ const components=new Map([
+  ['Electron','10.20.30'],['Chromium','111.0.1.2'],['Electron 內含 Node.js','11.12.13'],
+  ['Node.js','11.12.14'],['cloudflared','21.22.23'],
+ ]);
+ const packages=new Map([['@fixture/module','2.3.4'],['fixture-core','5.6.7']]);
+ const row=([name,value])=>'- ['+name+' '+value+'](https://example.invalid/source)';
+ const notice=[
+  '# '+version+' · 程式來源與隨附授權','',
+  '- [本版原始碼](https://github.com/'+repo+'/tree/v'+version+')','',
+  '## 隨附元件','',
+  ...[...components].map(row),
+  '- [FFmpeg 原始碼](https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/'+'a'.repeat(40)+'/)',
+  '', '## Windows x64 執行套件','', ...[...packages].map(row),'',
+ ].join('\n');
+ const verify=text=>verifySourceNotice(Buffer.from(text),version,{components,packages});
+ assert.doesNotThrow(()=>verify(notice));
+ for(const [name,value] of [...components,...packages]){
+  assert.throws(()=>verify(notice.replace(row([name,value]),row([name,'9.9.9']))),
+   error=>error.message.includes('版號不符 '+name));
+ }
+ assert.throws(()=>verify(notice.replace(row(['fixture-core','5.6.7']),'')),/缺少 fixture-core/);
+ assert.throws(()=>verify(notice+row(['fixture-extra','1.0.0'])+'\n'),/多餘項目 fixture-extra/);
+ assert.throws(()=>verify(notice+row(['fixture-core','5.6.7'])+'\n'),/重複 fixture-core/);
+ assert.throws(()=>verify(notice.replace('/tree/v'+version,'/tree/v1.0.0')),/原始碼標籤不符/);
+});
+
+test('重新開啟完整 ZIP 時拒絕缺 Choose.exe、不同 Login.zip、額外項目與不安全路徑',async t=>{
+ const h=await fixture(t);
+ const bundle=path.join(h.root,'合成 資料夾');
+ const entries=bundleFiles(fixtureZip());
+ for(const [name,content] of entries){
+  const file=path.join(bundle,name);
+  await mkdir(path.dirname(file),{recursive:true});
+  await writeFile(file,content);
+ }
+ const loginPath=path.join(h.root,filename);
+ await writeFile(loginPath,fixtureZip());
+ const script=[
+  "$ErrorActionPreference='Stop'; try{ Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem;",
+  await readFile('tools/modes/windows-release-zip.ps1','utf8'),
+  'Test-WindowsReleaseZip -Archive $env:ZIP_TEST_ARCHIVE -Bundle $env:ZIP_TEST_BUNDLE '+
+   '-UpdateZip $env:ZIP_TEST_LOGIN -RequiredFiles ($env:ZIP_TEST_FILES | ConvertFrom-Json);',
+  '}catch{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
+ ].join('\n');
+ // 雲端建置用 PowerShell 7。沒有安裝的電腦改用 Windows 內建版，這項測試仍要執行。
+ const shell=spawnSync('pwsh',['-NoProfile','-Command','exit 0'],{windowsHide:true,timeout:15000}).error?.code==='ENOENT'?'powershell.exe':'pwsh';
+ const cases=[
+  [entries,null],
+  [entries.filter(([name])=>name!=='Choose.exe'),/Missing Windows ZIP entry: Choose\.exe/],
+  [entries.map(([name,bytes])=>[name,name==='Login.zip'?Buffer.from('synthetic replacement'):bytes]),
+   /Windows ZIP entry SHA-256 mismatch: Login\.zip/],
+  [[...entries,['extra.txt',Buffer.from('test')]],/Unexpected Windows ZIP entry: extra\.txt/],
+  [[...entries,['/absolute.txt',Buffer.from('test')]],/Unsafe or duplicate Windows ZIP entry: \/absolute\.txt/],
+  [[...entries,['third-party/../relative.txt',Buffer.from('test')]],/Unsafe or duplicate Windows ZIP entry: third-party\/\.\.\/relative\.txt/],
+  [[...entries,['choose.exe',Buffer.from('test')]],/Unsafe or duplicate Windows ZIP entry: choose\.exe/],
+ ];
+ for(const [index,[files,reason]] of cases.entries()){
+  const archive=path.join(h.root,'windows-'+index+'.zip');
+  await writeFile(archive,fixtureZip(files));
+  const result=spawnSync(shell,['-NoProfile','-NonInteractive','-Command',script],{
+   env:{...process.env,
+    ZIP_TEST_ARCHIVE:archive,ZIP_TEST_BUNDLE:bundle,ZIP_TEST_LOGIN:loginPath,
+    ZIP_TEST_FILES:JSON.stringify(entries.map(([name])=>name))},
+   encoding:'utf8',windowsHide:true,timeout:15000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status,reason?1:0,result.stderr);
+  if(reason)assert.match(result.stderr,reason);
+ }
+});
 
 test('提交不同、其他分支、拉取請求、空或壞密鑰與不成對密鑰全部停止',async t=>{
  const h=await fixture(t);
@@ -347,7 +541,7 @@ test('服務版與登入版各三組舊 CLI 對照，審閱、簽章位元組與
   const reviewName=login?review:'release-review.json',manifestName=login?manifest:'release-manifest.json';
   for(const [index,dir] of dirs.entries()){
    if(login&&index===1)continue;
-   await pack(dir,kind);
+   await pack(dir,kind,undefined,{complete:false});
    const args=['--dir='+dir,'--current='+current,'--version='+version];
    if(login||index===1)args.push('--kind='+kind);
    const invoke=(phase,options=[],input)=>h.ok(h.direct([phase,...args,...options],input));
@@ -356,7 +550,7 @@ test('服務版與登入版各三組舊 CLI 對照，審閱、簽章位元組與
    invoke('sign',['--public-key='+pub,'--review='+digest],h.privatePem);
    invoke('verify',['--public-key='+pub]);
   }
-  for(const name of [reviewName,manifestName]){
+  for(const name of [reviewName,manifestName,login?filename:'LINEPhotoInbox-'+version+'-Setup.exe',notes]){
    assert.deepEqual(await readFile(path.join(dirs[0],name)),await readFile(path.join(dirs[1],name)));
   }
  }
