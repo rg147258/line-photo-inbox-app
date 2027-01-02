@@ -72,7 +72,6 @@ internal static class StandardUser {
   SecurityIdentifier user;
   using (var identity = WindowsIdentity.GetCurrent()) {
    user = identity.User;
-   if (args.Length == 0) Console.Write(user.Value);
    if (args.Length == 0) return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ? 3 : 0;
   }
   IntPtr full, token;
