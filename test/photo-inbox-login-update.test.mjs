@@ -5,13 +5,17 @@ import {spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {connectLoginUpdate,loginUpdateLaunch} from '../photo-inbox/desktop/login-update-ready.mjs';
+import {rerunAsStandardUser} from './fixtures/standard-user.mjs';
 
-test('LPI-60 native login update, rejection, interruption and recovery',t=>{
+const nativeTest='LPI-60 native login update, rejection, interruption and recovery';
+test(nativeTest,t=>{
  if(process.platform!=='win32')return t.skip('Needs Windows NTFS, access checks, executable images and named pipes');
- mkdirSync('verification',{recursive:true});
- const work=mkdtempSync(path.join(realpathSync.native('verification'),'lpi60-native-'));
+ // 產品會拒絕根目錄開放一般帳號改寫的磁碟。雲端建置機的原始碼在這種 D 槽，所以夾具放系統暫存區。
+ const work=mkdtempSync(path.join(realpathSync.native(tmpdir()),'lpi60-native-'));
  const csc=path.join(process.env.WINDIR,'Microsoft.NET','Framework64','v4.0.30319','csc.exe');
  function run(exe,args,timeout=120000){
   const result=spawnSync(exe,args,{encoding:'utf8',windowsHide:true,timeout});
@@ -24,6 +28,11 @@ test('LPI-60 native login update, rejection, interruption and recovery',t=>{
  run(csc,['/nologo','/codepage:65001','/platform:x64','/define:MODE_TESTS','/main:VerifyLoginUpdate',
   '/reference:System.IO.Compression.dll','/reference:System.Web.Extensions.dll',`/out:${verify}`,pins,
   ...['tools/modes/Choose.cs','tools/modes/LoginUpdate.cs','tools/modes/LoginUpdateFiles.cs','test/fixtures/login-update-verify.cs'].map(file=>path.resolve(file))]);
+ if(rerunAsStandardUser(t,fileURLToPath(import.meta.url),nativeTest)){
+  // 同一支更新程式用管理員身分直接執行時，必須照產品規則拒絕。
+  if(!process.env.LPI_FORCE_STANDARD_USER)assert.match(run(verify,['administrator',path.join(work,'administrator')]),/PASS administrator rejected/);
+  return;
+ }
  const stdout=path.join(work,'native.stdout'),stderr=path.join(work,'native.stderr');
  const out=openSync(stdout,'w'),err=openSync(stderr,'w');
  let native;

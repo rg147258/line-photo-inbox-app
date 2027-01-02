@@ -7,14 +7,17 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {rerunAsStandardUser} from './fixtures/standard-user.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const phaseOf=async root=>(await readFile(path.join(root,'login-update.state'),'utf8').catch(()=>'' )).split('\n')[4];
 const exists=async file=>access(file).then(()=>true,()=>false);
 
-test('登入版離線網路夾具走真正的 Windows 更新程式、就緒回報與每個中斷點',{timeout:480000},async t=>{
+const nativeTest='登入版離線網路夾具走真正的 Windows 更新程式、就緒回報與每個中斷點';
+test(nativeTest,{timeout:480000},async t=>{
  if(process.platform!=='win32')return t.skip('需要 Windows 執行檔、命名管線與 NTFS rename');
+ if(rerunAsStandardUser(t,fileURLToPath(import.meta.url),nativeTest,420000))return;
  const work=await realpath(await mkdtemp(path.join(await realpath(tmpdir()),'lpi60-online-native-')));
  t.diagnostic(`登入版更新小視窗截圖目錄 ${work}`);
  const exitScript=path.join(work,'exit-idle-fixture.mjs');
