@@ -167,6 +167,15 @@ internal static class VerifyLoginUpdate {
    Install(updater,args[2]);
    Environment.Exit(92);
   }
+  if (args[0] == "administrator") {
+   try { LoginUpdate.ForTest(args[1]).ValidateRoot(); }
+   catch (LoginUpdateException ex) {
+    Check(ex.Message.Contains("請勿以管理員身分執行"), "administrator rejection reason: " + ex.Message);
+    Pass("administrator rejected");
+    return;
+   }
+   throw new Exception("administrator was accepted");
+  }
   work = args[0];
   stub = args[1];
   Application.EnableVisualStyles();
