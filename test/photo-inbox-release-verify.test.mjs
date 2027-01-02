@@ -31,8 +31,8 @@ test('發行簽章核對版本、檔名、大小、SHA-256 及更新說明',asyn
 
  await t.test('未設定金鑰直接回未啟用，無須解析資訊或讀取安裝檔',async()=>{
   const expected={available:false,message:'發行更新未啟用，目前仍是 0.5.9，收件照常'};
-  assert.deepEqual(verifyReleaseManifest('不是 JSON',current),expected);
-  assert.deepEqual(await verifySignedUpdate(path.join(root,'missing.exe'),'不是 JSON',current),expected);
+  assert.deepEqual(verifyReleaseManifest('不是 JSON',current,null),expected);
+  assert.deepEqual(await verifySignedUpdate(path.join(root,'missing.exe'),'不是 JSON',current,null),expected);
  });
 
  await t.test('正確的簽章可核對，只重排欄位及排版仍可通過',async()=>{

@@ -78,11 +78,13 @@ function checkRunner(source,job){
   assert.match(source,/fetch\(['`]http:\/\/127\.0\.0\.1:(?:18947|\$\{port\})\/webhook['`],\{method:'POST',body:raw,redirect:'error',credentials:'omit'/);
 }
 
-test('#47 手動版只有兩支現版流程，三支精確排除規則一律保留',async()=>{
+test('#47 手動安裝驗證只有兩支現版流程，三支精確排除規則一律保留',async()=>{
   const workflow=await workflowText();
-  assert.deepEqual(await readdir(workflowRoot),['installer-e2e.yml']);
+  assert.deepEqual((await readdir(workflowRoot)).sort(),['installer-e2e.yml','release-login.yml']);
+  const release=await readFile(path.join(workflowRoot,'release-login.yml'),'utf8');
   checkWorkflow(workflow);
   for(const name of excluded){
+    assert.equal(release.includes(name),false);
     const key='installer/'+name;
     if(manualScripts.includes(name)){
       const source=await readFile(path.join(root,key),'utf8');

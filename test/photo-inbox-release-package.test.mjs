@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {createPublicKey} from 'node:crypto';
 import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,7 @@ test('隨包說明｜登入版、服務版與 D 槽專用包分開說明，名�
   read('photo-inbox/desktop/release-view.mjs'),read('photo-inbox/desktop/main.mjs'),
  ]);
  const about=ui.split('<h3>更新方式</h3>')[1].split('<h3>版本與作者</h3>')[0];
- assert.equal(RELEASE_PUBLIC_KEY,null);
+ if(RELEASE_PUBLIC_KEY!==null)assert.equal(createPublicKey(RELEASE_PUBLIC_KEY).asymmetricKeyType,'ed25519');
  assert.match(main,/releaseEnabled=Boolean\(session&&RELEASE_PUBLIC_KEY&&!independent\)/);
  const labels=['檢查更新','下載並更新','這版先不要','自動檢查新版','儲存設定','取消'];
  for(const text of [notice,about]){

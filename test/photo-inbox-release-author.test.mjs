@@ -5,18 +5,19 @@ import {copyFile,mkdir,mkdtemp,readFile,readdir,rename,rm,writeFile} from 'node:
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {RELEASE_PUBLIC_KEY,verifyReleaseManifest,verifySignedUpdate} from '../photo-inbox/installer/client.mjs';
+import {pathToFileURL} from 'node:url';
+import {verifyReleaseManifest,verifySignedUpdate} from '../photo-inbox/installer/client.mjs';
 import {createReleaseChecker} from '../photo-inbox/installer/release-check.mjs';
 import {currentVersion,nextVersion,filename,setupBytes,fakeReleaseSite} from './fixtures/release-download-harness.mjs';
+import {copyReleaseTools} from './fixtures/release-tools.mjs';
 
-const command=path.resolve('tools/release.mjs');
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const info='release-manifest.json',draft='release-review.json';
 const notes='修正照片重複存檔。\n保留原有設定與照片。';
 const pair=()=>generateKeyPairSync('ed25519');
 const publicPem=key=>key.export({format:'pem',type:'spki'});
 
-function cli(args,secret){
+function cli(command,args,secret){
  const input=secret?Buffer.from(secret.export({format:'pem',type:'pkcs8'})):Buffer.alloc(0);
  try{
   const result=spawnSync(process.execPath,[command,...args],{input,encoding:'utf8',windowsHide:true,timeout:20_000});
@@ -41,6 +42,8 @@ function blocked(result,why){
 async function fixture(t){
  const root=await mkdtemp(path.join(tmpdir(),'lpi-release-author-'));
  t.after(()=>rm(root,{recursive:true,force:true}));
+ const project=path.join(root,'project');
+ const command=await copyReleaseTools(project);
  const folder=path.join(root,'待核對 一般版');
  await mkdir(folder);
  const file=name=>path.join(folder,name);
@@ -57,21 +60,23 @@ async function fixture(t){
   mode,'--dir='+dir,'--current='+current,'--version='+version,
   ...mode==='prepare'?[]:['--public-key='+key],...mode==='sign'?['--review='+review]:[],
  ];
- const prepare=options=>cli(args('prepare',options));
+ const prepare=options=>cli(command,args('prepare',options));
  const review=async()=>{
   const result=success(prepare());
   const digest=sha256(await readFile(file(draft)));
   assert.ok(result.endsWith(digest+'\n')||result.endsWith(digest+'\r\n'));
   return digest;
  };
- const sign=(digest,secret=privateKey,options={})=>cli(args('sign',{review:digest,...options}),secret);
- const verify=options=>cli(args('verify',options));
+ const sign=(digest,secret=privateKey,options={})=>cli(command,args('sign',{review:digest,...options}),secret);
+ const verify=options=>cli(command,args('verify',options));
  const finish=async()=>{
   success(sign(await review()));
   success(verify());
   return readFile(file(info),'utf8');
  };
  return {root,folder,file,build,saveBuild,notesFile,publicKey,publicFile,args,prepare,review,sign,verify,finish,
+  cli:(args,secret)=>cli(command,args,secret),
+  client:()=>import(pathToFileURL(path.join(project,'photo-inbox','installer','client.mjs')).href),
   async noManifest(){
    assert.ok(!(await readdir(folder)).some(entry=>entry===info||entry.endsWith('.tmp')));
   }};
@@ -86,9 +91,10 @@ test('作者端｜建置紀錄與 UTF-8 說明 → 離線簽署 → 僅靠兩個
  assert.deepEqual(Object.keys(signed),[...Object.keys(fields),'signature']);
  assert.equal(Buffer.from(signed.signature,'base64').length,64);
  assert.deepEqual(await verifySignedUpdate(h.file(filename),body,currentVersion,h.publicKey),{available:true,...fields});
- assert.equal(RELEASE_PUBLIC_KEY,null);
+ const unpinned=await h.client();
+ assert.equal(unpinned.RELEASE_PUBLIC_KEY,null);
  assert.equal((await createReleaseChecker({root:h.root,currentVersion}).check()).status,'disabled');
- assert.equal((await verifySignedUpdate(h.file(filename),body,currentVersion)).available,false);
+ assert.equal((await unpinned.verifySignedUpdate(h.file(filename),body,currentVersion)).available,false);
  const dir=path.join(h.root,'只含兩個附件');
  await mkdir(dir);
  for(const name of [filename,info])await copyFile(h.file(name),path.join(dir,name));
@@ -219,9 +225,9 @@ test('作者端｜拒絕不符的金鑰、缺少管線、附件內公鑰與任�
  const args=h.args('sign',{review:digest});
  blocked(h.sign(digest,pair().privateKey),/不符/);
  blocked(h.sign(digest,null),/輸入格式/);
- blocked(cli([...args,'--private-key=CLI_CANARY']),/用法/);
- blocked(cli([...args,'--upload=CLI_CANARY']),/用法/);
- blocked(cli([...args,'--version=0.5.10']),/用法/);
+ blocked(h.cli([...args,'--private-key=CLI_CANARY']),/用法/);
+ blocked(h.cli([...args,'--upload=CLI_CANARY']),/用法/);
+ blocked(h.cli([...args,'--version=0.5.10']),/用法/);
  await copyFile(h.publicFile,h.file('untrusted.pem'));
  blocked(h.sign(digest,undefined,{key:h.file('untrusted.pem')}),/附件目錄/);
  await writeFile(h.publicFile,publicPem(generateKeyPairSync('ec',{namedCurve:'P-256'}).publicKey));

@@ -15,6 +15,7 @@ const LOGIN={
  manifest:'login-release-manifest.json',cdn:'release-assets.githubusercontent.com',
 };
 export const LOGIN_MANIFEST_NAME=LOGIN.manifest;
+export const LOGIN_RELEASE_REPOSITORY=new URL(LOGIN.latest).pathname.split('/').slice(2,4).join('/');
 const sourceFor=kind=>kind==='login'?LOGIN:SERVICE;
 const MAX_REDIRECTS=4;
 const RELEASE_BYTES=256*1024;

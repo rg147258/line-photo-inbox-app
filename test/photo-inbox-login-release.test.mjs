@@ -4,11 +4,12 @@ import {mkdtemp,mkdir,readFile,readdir,realpath,writeFile} from 'node:fs/promise
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {pathToFileURL} from 'node:url';
 import {createReleaseUpdates} from '../photo-inbox/desktop/release-updates.mjs';
 import {verifyReleaseManifest,verifySignedUpdate} from '../photo-inbox/installer/client.mjs';
-import {createReleaseChecker} from '../photo-inbox/installer/release-check.mjs';
 import {createReleaseCheckerInternal} from '../photo-inbox/installer/release-check-internal.mjs';
 import {cleanInterruptedLogin,createReleaseDownload} from '../photo-inbox/installer/release-download.mjs';
+import {copyReleaseTools} from './fixtures/release-tools.mjs';
 
 const version='1.10.0',currentVersion='1.0.0',tag='v'+version;
 const filename=`LINEPhotoInbox-${version}-Login.zip`,manifestName='login-release-manifest.json';
@@ -84,6 +85,10 @@ test('登入版不提示草稿、測試版、標籤不符或附件不全，未�
   const request=url=>url===latest?Response.json({...h.release,...metadata}):h.request(url);
   assert.notEqual((await h.checker({request}).check()).status,'available');
  }
+ // 正式公鑰填入後，仍用公鑰為空的副本驗證未啟用的行為。
+ const project=path.join(h.root,'project');
+ await copyReleaseTools(project,{extra:['photo-inbox/installer/release-check.mjs']});
+ const {createReleaseChecker}=await import(pathToFileURL(path.join(project,'photo-inbox','installer','release-check.mjs')).href);
  const original=globalThis.fetch;
  let calls=0;
  globalThis.fetch=()=>{calls++;throw Error();};

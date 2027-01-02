@@ -1,0 +1,164 @@
+name: Release login edition
+'on':
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 新版號
+        required: true
+        type: string
+      current:
+        description: 前一個正式版號
+        required: true
+        type: string
+      mode:
+        description: 試跑草稿（trial）或正式公開（official）
+        type: choice
+        required: true
+        default: trial
+        options:
+          - trial
+          - official
+permissions: {}
+concurrency:
+  group: release-login
+  cancel-in-progress: false
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+  RELEASE_CURRENT: ${{ inputs.current }}
+  RELEASE_MODE: ${{ inputs.mode }}
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.prepare.outputs.sha }}
+      size: ${{ steps.prepare.outputs.size }}
+      package_sha256: ${{ steps.prepare.outputs.package_sha256 }}
+      receipt_sha256: ${{ steps.prepare.outputs.receipt_sha256 }}
+      review_sha256: ${{ steps.prepare.outputs.review_sha256 }}
+      notes_sha256: ${{ steps.prepare.outputs.notes_sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - name: Test, package, and prepare
+        id: prepare
+        run: node tools/release-login.mjs build
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: upload
+        with:
+          name: login-review-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/login-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  sign:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      BUILD_SHA: ${{ needs.build.outputs.sha }}
+      BUILD_SIZE: ${{ needs.build.outputs.size }}
+      BUILD_PACKAGE_SHA256: ${{ needs.build.outputs.package_sha256 }}
+      BUILD_RECEIPT_SHA256: ${{ needs.build.outputs.receipt_sha256 }}
+      BUILD_REVIEW_SHA256: ${{ needs.build.outputs.review_sha256 }}
+      BUILD_NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.verify.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/release-login.mjs
+            /tools/release-github.mjs
+            /tools/release.mjs
+            /photo-inbox/installer/client.mjs
+            /photo-inbox/installer/release-check-internal.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id || '0' }}
+          path: ${{ runner.temp }}/login-release/
+          digest-mismatch: error
+      - name: Check build and sign
+        env:
+          LOGIN_RELEASE_PRIVATE_KEY: ${{ secrets.LOGIN_RELEASE_PRIVATE_KEY }}
+        run: node tools/release-login.mjs sign
+      - name: Verify the signature
+        id: verify
+        run: node tools/release-login.mjs verify
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: upload
+        with:
+          name: login-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/login-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  publish:
+    needs: [build, sign]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      BUILD_SHA: ${{ needs.build.outputs.sha }}
+      BUILD_SIZE: ${{ needs.build.outputs.size }}
+      BUILD_PACKAGE_SHA256: ${{ needs.build.outputs.package_sha256 }}
+      BUILD_RECEIPT_SHA256: ${{ needs.build.outputs.receipt_sha256 }}
+      BUILD_REVIEW_SHA256: ${{ needs.build.outputs.review_sha256 }}
+      BUILD_NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+      SIGNED_MANIFEST_SHA256: ${{ needs.sign.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/release-login.mjs
+            /tools/release-github.mjs
+            /tools/release.mjs
+            /photo-inbox/installer/client.mjs
+            /photo-inbox/installer/release-check-internal.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+          check-latest: false
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact_id || '0' }}
+          path: ${{ runner.temp }}/login-release/
+          digest-mismatch: error
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/release-login.mjs publish
