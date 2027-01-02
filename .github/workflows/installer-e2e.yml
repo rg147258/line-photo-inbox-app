@@ -18,14 +18,6 @@ jobs:
           check-latest: false
           package-manager-cache: false
       - run: npm.cmd ci --ignore-scripts --no-audit --no-fund
-      - name: Temporary detail for one native test
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding=[Text.Encoding]::UTF8
-          Get-Volume | Format-Table -AutoSize
-          icacls .
-          foreach ($i in 1..2) { node --test-reporter=tap --test-name-pattern="native login update" test/photo-inbox-login-update.test.mjs }
-          exit 1
       - name: Run the full Node suite and reject skipped or pending cases
         shell: pwsh
         run: |
