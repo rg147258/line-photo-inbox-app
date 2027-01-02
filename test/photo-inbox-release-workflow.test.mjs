@@ -59,6 +59,10 @@ function checkWorkflow(source){
  }
  assert.match(sign,/artifact-ids: @@\{ needs.build.outputs.artifact_id \|\| '0' \}\}/);
  assert.match(publish,/artifact-ids: @@\{ needs.sign.outputs.artifact_id \|\| '0' \}\}/);
+ assert.match(build,/^      sums_sha256: @@\{ steps.prepare.outputs.sums_sha256 \}\}$/m);
+ for(const job of [sign,publish]){
+  assert.match(job,/^      BUILD_SUMS_SHA256: @@\{ needs.build.outputs.sums_sha256 \}\}$/m);
+ }
  assert.equal((text.match(/retention-days: 2/g)||[]).length,2);
 }
 
@@ -84,6 +88,8 @@ for(const [label,from,to] of [
  ['action 改成浮動標籤',checkout,'actions/checkout@v7'],
  ['插值進命令','run: node tools/release-login.mjs build',
   'run: node tools/release-login.mjs build $'+'{{ inputs.version }}'],
+ ['簽章前未取得建置清單摘要','BUILD_SUMS_SHA256: $'+'{{ needs.build.outputs.sums_sha256 }}',
+  'BUILD_SUMS_SHA256: $'+'{{ needs.build.outputs.package_sha256 }}'],
 ]){
  test('故意改壞流程時拒絕 '+label,()=>{
   const normalized=workflow.replaceAll('\r\n','\n');
