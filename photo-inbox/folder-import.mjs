@@ -702,5 +702,5 @@ export function createFolderImporter({
         error:Object.hasOwn(reasons,row.reason)?'IMPORT_'+row.reason:'OTHER_ERROR',
         redactedCount:+!Object.hasOwn(reasons,row.reason)}));
   }
-  return {scan,start,status,cancel,retry,shutdown,history,original,errors};
+  return {scan,start,status,cancel,retry,shutdown,resume(){closing=false;},history,original,errors};
 }

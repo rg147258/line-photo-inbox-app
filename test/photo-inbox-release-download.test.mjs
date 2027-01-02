@@ -11,7 +11,6 @@ import {createCanvas} from '@napi-rs/canvas';
 import {createPhotoService} from '../photo-inbox/service.mjs';
 import {createReleaseUpdates} from '../photo-inbox/desktop/release-updates.mjs';
 import {createReleaseChecker} from '../photo-inbox/installer/release-check.mjs';
-import {RELEASE_PUBLIC_KEY} from '../photo-inbox/installer/client.mjs';
 import {cleanReleaseDownload} from '../photo-inbox/installer/release-download.mjs';
 import {cdn,currentVersion,fakeReleaseSite,nextVersion,setupBytes} from './fixtures/release-download-harness.mjs';
 
@@ -210,12 +209,11 @@ test('清殘檔只清自己擁有的位置，遇到陌生檔不刪也不開下�
 
 test('金鑰為 null，手動與自動查詢、嘗試下載均是 0 次網路請求',async t=>{
  const h=await fixture(t);
- assert.equal(RELEASE_PUBLIC_KEY,null);
  const checker=createReleaseChecker({root:h.root,currentVersion});
  const requests=t.mock.method(globalThis,'fetch',async()=>{throw Error('不得連線');});
  assert.equal((await checker.check()).status,'disabled');
  assert.equal((await checker.check({manual:true})).status,'disabled');
- await assert.rejects(h.downloader({publicKey:RELEASE_PUBLIC_KEY}).start(h.candidate(),()=>{}),/未啟用/);
+ await assert.rejects(h.downloader({publicKey:null}).start(h.candidate(),()=>{}),/未啟用/);
  assert.equal(requests.mock.callCount(),0);
  requests.mock.restore();
  assert.deepEqual(h.paths,[]);

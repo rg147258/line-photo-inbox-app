@@ -53,8 +53,11 @@ export function createPhotoService(options){
   try{tunnel.start({enabled:quickTunnel,localUrl:`http://127.0.0.1:${server.address().port}`});}catch(error){await stop();throw error;}
   return {port:server.address().port};
  }
- async function stop(){
-  if(timer){clearInterval(timer);timer=null;}tunnel.stop();if(accepting())await core.drain();else await core.waitForIdle();
+ async function stop({drain=false}={}){
+  if(timer){clearInterval(timer);timer=null;}tunnel.stop();
+  if(drain&&server){await new Promise(resolve=>server.close(resolve));server=null;}
+  if(drain)await core.waitForIdle();
+  if(drain||accepting())await core.drain();else await core.waitForIdle();
   await menuManager.idle();
   if(server){await new Promise(resolve=>server.close(resolve));server=null;}
  }

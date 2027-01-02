@@ -51,7 +51,7 @@ export function createReleaseUpdates({checker,download,publish,onInstallError,no
      }
      changed();
     });
-    progress=result.cancelled?{phase:'cancelled'}:{phase:'completed',version:result.version};
+    if(!result.handedOff)progress=result.cancelled?{phase:'cancelled'}:{phase:'completed',version:result.version};
     return result;
    }catch(error){
     const message=error instanceof UpdateVerificationError?error.message:await onInstallError(error,version);
@@ -62,5 +62,6 @@ export function createReleaseUpdates({checker,download,publish,onInstallError,no
    }
   },
   cancel:()=>download.cancel(),
+  handoffFailed(message){progress={phase:'failed',message};changed();},
  };
 }

@@ -120,4 +120,6 @@ const exe=path.join(output,`LINEPhotoInbox-${buildVersion}-Setup.exe`);
 await run(csc,[...base,...installerResources,'/target:winexe',`/win32manifest:${path.join(here,'administrator.manifest')}`,`/resource:${archive},payload.zip`,`/out:${exe}`,...compile]);
 const installerBytes=(await stat(exe)).size;if(installerBytes>maxInstallerBytes)throw Error(`INSTALLER_SIZE_LIMIT_EXCEEDED_${installerBytes}`);
 await writeFile(path.join(output,`build-${buildVersion}.json`),JSON.stringify({...provenance,tutorial:{file:tutorialName,sha256:hash(await readFile(tutorialPdf)),bytes:(await stat(tutorialPdf)).size},installer:{file:path.basename(exe),sha256:hash(await readFile(exe)),bytes:installerBytes,limitBytes:maxInstallerBytes}},null,2));
+const payloadOutput=argument('payload-output');
+if(payloadOutput)await cp(archive,path.resolve(payloadOutput),{force:false,errorOnExist:true});
 console.log(`BUILT ${path.basename(exe)}`);
