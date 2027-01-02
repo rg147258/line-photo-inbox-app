@@ -43,7 +43,7 @@ export async function request(root,op,p={}){
  });
 }
 
-export const RELEASE_PUBLIC_KEY=null;
+export const RELEASE_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAIXDwwKEtEVxG5R2QtEPSBjNhjFNAApfSKAT/efVLxAQ=\n-----END PUBLIC KEY-----\n";
 const MAX_UPDATE_BYTES=2*1024**3;
 const RELEASE_FIELDS=['version','filename','size','sha256','notes','signature'];
 export const MAX_LOGIN_EXPANDED_BYTES=4*1024**3;
