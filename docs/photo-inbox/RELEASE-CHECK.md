@@ -15,7 +15,7 @@
 ### 每次發行
 
 1. 在 `main` 放好 `docs/photo-inbox/release-notes/版號.txt`。以 UTF-8 寫給使用者看的更新說明，最多 2,000 個 Unicode 字元。請確認裡面沒有個人資料、案場資料或密鑰。
-2. 到 **Actions → Release login edition → Run workflow** 選 `main`。輸入新版號和前一個正式版號，例如 `1.2.0` 和 `1.1.0`。預設 `trial` 只建草稿。選 `official` 就會在核准後公開。
+2. 到 **Actions → Release login edition → Run workflow** 選 `main`。輸入新版號和前一個正式版號，例如 `1.2.0` 和 `1.1.0`。預設 `official`，核准後就會公開，核准前不會對外發行。只想試跑時改選 `trial`，核准後只建草稿。第一次設定完成後，建議先試跑一次。
 3. 在建置工作摘要核對提交、版號、模式、大小與 SHA-256。下載 `login-review` 產出物，核對安裝包、建置紀錄、審閱檔和更新說明。核准人確認後，按 **Review deployments** 核准 `release-signing` 一次。
 4. 簽章只使用這次執行一開始選定的提交。正式模式會把兩個已複驗的附件上傳並核對，接著把標籤指向同一提交並公開。試跑只保留草稿，實際發行時請另開一次正式流程。相同版號已有草稿、發行或標籤時就會停止。
 5. Actions 產出物保留兩天。若上傳或公開途中失敗，先到 Releases 和 Tags 核對是否已有草稿、附件或標籤。要用同一版重跑，先由作者處理這次留下的草稿或標籤。

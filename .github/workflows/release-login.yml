@@ -11,13 +11,13 @@ name: Release login edition
         required: true
         type: string
       mode:
-        description: 試跑草稿（trial）或正式公開（official）
+        description: 正式公開（official）或只建草稿的試跑（trial）
         type: choice
         required: true
-        default: trial
+        default: official
         options:
-          - trial
           - official
+          - trial
 permissions: {}
 concurrency:
   group: release-login

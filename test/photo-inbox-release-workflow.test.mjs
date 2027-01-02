@@ -22,7 +22,7 @@ function checkWorkflow(source){
  const triggers=text.split("'on':\n")[1].split('\npermissions:')[0];
  assert.deepEqual(triggers.match(/^ {2}\S[^:\n]*:/gm),['  workflow_dispatch:']);
  assert.deepEqual(triggers.match(/^ {6}\S[^:\n]*:/gm),['      version:','      current:','      mode:']);
- assert.match(triggers,/^ {8}default: trial$/m);
+ assert.match(triggers,/^ {8}default: official$/m);
  assert.match(text,/^permissions: \{\}\nconcurrency:\n  group: release-login\n  cancel-in-progress: false\n/m);
  assert.match(text,/\nenv:\n  RELEASE_VERSION: @@\{ inputs.version \}\}\n  RELEASE_CURRENT: @@\{ inputs.current \}\}\n  RELEASE_MODE: @@\{ inputs.mode \}\}\njobs:\n/);
  const blocks=text.split('\njobs:\n')[1].split(/^  ([a-z]+):\n/gm);
